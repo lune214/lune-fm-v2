@@ -2143,6 +2143,188 @@ app.post('/api/import-ytcache', requireAuth, async (req, res) => {
   }
 });
 
+// Full authenticated backup import (Lune FM v1 or v2) via Admin SDK scoped strictly to req.user.uid
+app.post('/api/import-backup', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const body = req.body || {};
+    const {
+      station,
+      feedback = [],
+      playHistory = [],
+      ytCache = {},
+      censored = {},
+    } = body;
+
+    if (!station || typeof station !== 'object') {
+      return res.status(400).json({ error: 'Missing station settings in backup payload.' });
+    }
+
+    const nowTs = Date.now();
+    const safeStation = {
+      ...station,
+      ownerId: uid,
+      ownerEmail: String(req.user.email || station.ownerEmail || '').trim().slice(0, 320),
+      autoAdded: (Array.isArray(station.autoAdded) ? station.autoAdded : [])
+        .map((x) => String(x || '').trim().slice(0, 120))
+        .filter(Boolean)
+        .slice(0, 200),
+      allowedEmails: (Array.isArray(station.allowedEmails) ? station.allowedEmails : [])
+        .map((e) => String(e || '').trim().toLowerCase().slice(0, 320))
+        .filter(Boolean)
+        .slice(0, 50),
+      updatedAt: nowTs,
+    };
+
+    // 1. Update station document
+    await adminDb.collection('stations').doc(uid).set(safeStation);
+
+    // 2. Import feedback (love, more, skip), preserving existing createdAt
+    const existingFbSnap = await adminDb
+      .collection('feedback')
+      .where('ownerId', '==', uid)
+      .get();
+    const existingFbMap = new Map();
+    existingFbSnap.forEach((d) => {
+      const data = d.data() || {};
+      existingFbMap.set(d.id, {
+        createdAt: Number(data.createdAt || nowTs),
+        trackKey: String(data.trackKey || ''),
+      });
+    });
+
+    const clampMs = (v, fb = nowTs) => {
+      const n = Math.floor(Number(v));
+      if (!Number.isFinite(n) || n < 0) return fb;
+      return Math.min(n, nowTs);
+    };
+
+    const rawFb = Array.isArray(feedback) ? feedback.slice(0, 500) : [];
+    let feedbackCount = 0;
+    for (let i = 0; i < rawFb.length; i += 100) {
+      const batch = adminDb.batch();
+      let ops = 0;
+      for (const f of rawFb.slice(i, i + 100)) {
+        if (!f?.artist || !f?.title || !['love', 'more', 'skip'].includes(f.verdict)) continue;
+        const computedTk = String(f.trackKey || f.k || trackKey(f)).slice(0, 300);
+        if (!computedTk) continue;
+        const slug = computedTk
+          .replace(/[^a-z0-9]+/gi, '_')
+          .replace(/^_+|_+$/g, '')
+          .slice(0, 64);
+        const id = `${uid}_${slug || 'track'}_${trackHash(computedTk)}`;
+        const existingDoc = existingFbMap.get(id);
+        const createdVal = existingDoc
+          ? Math.max(0, Math.floor(existingDoc.createdAt))
+          : clampMs(f.createdAt || f.at, nowTs);
+        const updatedVal = Math.max(createdVal, clampMs(f.updatedAt || f.at, nowTs));
+        const docPayload = {
+          ownerId: uid,
+          trackKey: existingDoc ? existingDoc.trackKey : computedTk,
+          artist: String(f.artist).trim().slice(0, 200) || 'Unknown Artist',
+          title: String(f.title).trim().slice(0, 240) || 'Untitled',
+          verdict: f.verdict,
+          videoId: String(f.videoId || '').slice(0, 32),
+          albumArt: String(f.albumArt || '').slice(0, 600),
+          album: String(f.album || '').slice(0, 240),
+          year: String(f.year || '').slice(0, 16),
+          createdAt: createdVal,
+          updatedAt: updatedVal,
+        };
+        batch.set(adminDb.collection('feedback').doc(id), docPayload);
+        ops++;
+        feedbackCount++;
+      }
+      if (ops > 0) await batch.commit();
+    }
+
+    // 3. Import play history
+    const rawPlayed = Array.isArray(playHistory) ? playHistory.slice(0, 300) : [];
+    let playedCount = 0;
+    for (let i = 0; i < rawPlayed.length; i += 100) {
+      const batch = adminDb.batch();
+      let ops = 0;
+      const chunk = rawPlayed.slice(i, i + 100);
+      for (let j = 0; j < chunk.length; j++) {
+        const p = chunk[j];
+        if (!p?.artist || !p?.title) continue;
+        const tk = String(p.trackKey || p.k || trackKey(p)).slice(0, 300);
+        if (!tk) continue;
+        const at = clampMs(p.playedAt || p.at, nowTs);
+        const id = `${uid}_${at}_${i + j}_${trackHash(tk).slice(0, 12)}`;
+        const rec = {
+          ownerId: uid,
+          trackKey: tk,
+          artist: String(p.artist).trim().slice(0, 200) || 'Unknown Artist',
+          title: String(p.title).trim().slice(0, 240) || 'Untitled',
+          videoId: String(p.videoId || '').slice(0, 32),
+          albumArt: String(p.albumArt || '').slice(0, 600),
+          showId: String(p.showId || 'imported').trim().slice(0, 80) || 'imported',
+          showName: String(p.showName || 'Imported').trim().slice(0, 120) || 'Imported',
+          pickedBy: String(p.pickedBy || 'jules').trim().slice(0, 64) || 'jules',
+          tag: String(p.tag || 'favorite').trim().slice(0, 32) || 'favorite',
+          playedAt: at,
+        };
+        batch.set(adminDb.collection('playHistory').doc(id), rec);
+        ops++;
+        playedCount++;
+      }
+      if (ops > 0) await batch.commit();
+    }
+
+    // 4. Import cached YouTube video IDs
+    let ytCachedCount = 0;
+    if (ytCache && typeof ytCache === 'object') {
+      const entries = Object.entries(ytCache)
+        .filter(([, ids]) => Array.isArray(ids) && ids.length > 0)
+        .slice(0, 400);
+      const censoredSet = new Set(Object.keys(censored || {}));
+      for (let i = 0; i < entries.length; i += 40) {
+        const batch = adminDb.batch();
+        let ops = 0;
+        for (const [k, ids] of entries.slice(i, i + 40)) {
+          const [artistPart = '', titlePart = ''] = String(k).split('|');
+          const cleanIds = ids
+            .filter((id) => typeof id === 'string' && !censoredSet.has(id))
+            .slice(0, 6);
+          if (!cleanIds.length) continue;
+          const ref = adminDb.collection('broadcastCache').doc(`${uid}_track_${trackHash(k)}`);
+          batch.set(
+            ref,
+            {
+              ownerId: uid,
+              kind: 'track',
+              payload: {
+                trackKey: k,
+                artist: artistPart,
+                title: titlePart,
+                videoIds: cleanIds,
+                censoredIds: [],
+              },
+              updatedAt: nowTs,
+            },
+            { merge: true }
+          );
+          ops++;
+          ytCachedCount++;
+        }
+        if (ops > 0) await batch.commit();
+      }
+    }
+
+    res.json({
+      ok: true,
+      feedbackCount,
+      playedCount,
+      ytCachedCount,
+      station: safeStation,
+    });
+  } catch (err) {
+    console.error('Backup import error:', err);
+    res.status(500).json({ error: err.message || 'Failed to import backup.' });
+  }
+});
+
 /* ---------- Serve Frontend ---------- */
 const distDir = path.join(__dirname, 'dist');
 app.use(express.static(distDir));

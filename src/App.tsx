@@ -190,7 +190,10 @@ function sanitizeStationPayload(st: StationProfile, uid: string, email: string):
     listenerName: String(st.listenerName || 'Lune').trim().slice(0, 60) || 'Lune',
     artists: String(st.artists || '').slice(0, 8000),
     blockedArtists: String(st.blockedArtists || '').slice(0, 4000),
-    autoAdded: (Array.isArray(st.autoAdded) ? st.autoAdded : []).map((x) => String(x).slice(0, 120)).slice(0, 200),
+    autoAdded: (Array.isArray(st.autoAdded) ? st.autoAdded : [])
+      .map((x) => String(x || '').trim().slice(0, 120))
+      .filter(Boolean)
+      .slice(0, 200),
     tasteNotes: String(st.tasteNotes || '').slice(0, 4000),
     topics: String(st.topics || '').slice(0, 4000),
     houseRules: String(st.houseRules || '').slice(0, 4000),
@@ -2052,95 +2055,41 @@ export default function App() {
         u.email || ''
       );
 
-      await setDoc(doc(db, 'stations', u.uid), nextStation);
-      setStation(nextStation);
+      const rawFb = Array.isArray(parsed.feedback) ? parsed.feedback.slice(0, 500) : [];
+      const rawPlayed = Array.isArray(parsed.playHistory)
+        ? parsed.playHistory.slice(0, 300)
+        : Array.isArray(parsed.played)
+        ? parsed.played.slice(0, 300)
+        : [];
 
-      // Batch import feedback (love, more, skip), preserving immutable createdAt on any already-stored items
-      const existingFbSnap = await getDocs(query(collection(db, 'feedback'), where('ownerId', '==', u.uid)));
-      const existingFbMap = new Map<string, { createdAt: number; trackKey: string }>();
-      existingFbSnap.forEach((d) => {
-        const data = d.data();
-        existingFbMap.set(d.id, {
-          createdAt: Number(data.createdAt || Date.now()),
-          trackKey: String(data.trackKey || ''),
-        });
+      const res = await authedFetch('/api/import-backup', {
+        method: 'POST',
+        body: JSON.stringify({
+          station: nextStation,
+          feedback: rawFb,
+          playHistory: rawPlayed,
+          ytCache: parsed.ytCache && typeof parsed.ytCache === 'object' ? parsed.ytCache : {},
+          censored: parsed.censored && typeof parsed.censored === 'object' ? parsed.censored : {},
+        }),
       });
 
-      const rawFb: any[] = Array.isArray(parsed.feedback) ? parsed.feedback.slice(0, 350) : [];
-      for (let i = 0; i < rawFb.length; i += 100) {
-        const batch = writeBatch(db);
-        for (const f of rawFb.slice(i, i + 100)) {
-          if (!f?.artist || !f?.title || !['love', 'more', 'skip'].includes(f.verdict)) continue;
-          const computedTk = String(f.trackKey || f.k || trackKey(f)).slice(0, 300);
-          if (!computedTk) continue;
-          const id = `${u.uid}_${safeDocKey(computedTk)}`;
-          const existingDoc = existingFbMap.get(id);
-          if (existingDoc && existingDoc.trackKey !== computedTk) continue;
-          const nowTs = Date.now();
-          const createdVal = existingDoc
-            ? Math.max(0, Math.floor(existingDoc.createdAt))
-            : clampEpochMs(f.createdAt || f.at, nowTs);
-          const updatedVal = Math.max(createdVal, clampEpochMs(f.updatedAt || f.at, nowTs));
-          const docPayload: TrackFeedbackDoc = {
-            ownerId: u.uid,
-            trackKey: existingDoc ? existingDoc.trackKey : computedTk,
-            artist: String(f.artist).trim().slice(0, 200) || 'Unknown Artist',
-            title: String(f.title).trim().slice(0, 240) || 'Untitled',
-            verdict: f.verdict,
-            videoId: String(f.videoId || '').slice(0, 32),
-            albumArt: String(f.albumArt || '').slice(0, 600),
-            album: String(f.album || '').slice(0, 240),
-            year: String(f.year || '').slice(0, 16),
-            createdAt: createdVal,
-            updatedAt: updatedVal,
-          };
-          batch.set(doc(db, 'feedback', id), docPayload);
-        }
-        await batch.commit();
+      if (res.station) {
+        setStation(res.station);
+      } else {
+        setStation(nextStation);
       }
 
-      // Batch import play history
-      const rawPlayed: any[] = Array.isArray(parsed.playHistory)
-        ? parsed.playHistory.slice(0, 200)
-        : Array.isArray(parsed.played)
-        ? parsed.played.slice(0, 200)
-        : [];
-      for (let i = 0; i < rawPlayed.length; i += 100) {
-        const batch = writeBatch(db);
-        for (let j = 0; j < rawPlayed.slice(i, i + 100).length; j++) {
-          const p = rawPlayed[i + j];
-          if (!p?.artist || !p?.title) continue;
-          const tk = String(p.trackKey || p.k || trackKey(p)).slice(0, 300);
-          if (!tk) continue;
-          const at = clampEpochMs(p.playedAt || p.at, Date.now());
-          const id = `${u.uid}_${at}_${i + j}_${safeDocKey(tk).slice(0, 24)}`;
-          const rec: PlayRecordDoc = {
-            ownerId: u.uid,
-            trackKey: tk,
-            artist: String(p.artist).trim().slice(0, 200) || 'Unknown Artist',
-            title: String(p.title).trim().slice(0, 240) || 'Untitled',
-            videoId: String(p.videoId || '').slice(0, 32),
-            albumArt: String(p.albumArt || '').slice(0, 600),
-            showId: String(p.showId || 'imported').trim().slice(0, 80) || 'imported',
-            showName: String(p.showName || 'Imported').trim().slice(0, 120) || 'Imported',
-            pickedBy: String(p.pickedBy || 'jules').trim().slice(0, 64) || 'jules',
-            tag: String(p.tag || 'favorite').trim().slice(0, 32) || 'favorite',
-            playedAt: at,
-          };
-          batch.set(doc(db, 'playHistory', id), rec);
-        }
-        await batch.commit();
-      }
+      const counts = [
+        res.feedbackCount ? `${res.feedbackCount} verdicts` : '',
+        res.playedCount ? `${res.playedCount} plays` : '',
+        res.ytCachedCount ? `${res.ytCachedCount} cached songs` : '',
+      ]
+        .filter(Boolean)
+        .join(', ');
 
-      // Import cached YouTube lookups to server so songs don't re-spend YouTube quota
-      if (parsed.ytCache && typeof parsed.ytCache === 'object') {
-        await authedFetch('/api/import-ytcache', {
-          method: 'POST',
-          body: JSON.stringify({ ytCache: parsed.ytCache, censored: parsed.censored || {} }),
-        }).catch(() => {});
-      }
-
-      showToast('Lune FM backup migrated cleanly — zero Claude dependencies, all loved songs & hosts synced!');
+      showToast(
+        `Backup migrated cleanly${counts ? ` (${counts})` : ''} — zero Claude dependencies, all synced!`
+      );
     } catch (err: any) {
       showToast(err?.message || "Couldn't read that backup file.");
     } finally {
