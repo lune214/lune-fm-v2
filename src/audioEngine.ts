@@ -101,11 +101,11 @@ class StudioAudioEngine {
 
   private getKeepAliveWavUrl(): string {
     if (this.keepAliveUrl) return this.keepAliveUrl;
-    // 12-second seamless near-zero PCM loop (-90 dBFS).
-    // Quiet enough to be completely inaudible on headphones and car amps while still
-    // keeping Android Chrome treating Lune FM as an active foreground media session.
-    const rate = 8000;
-    const n = rate * 12;
+    // 2-second seamless 48 kHz near-zero PCM loop (50 exact cycles of 25 Hz, -90 dBFS).
+    // Matches hardware sample rates and keeps Android Chrome treating Lune FM as an
+    // active foreground media session without causing resampling pops.
+    const rate = 48000;
+    const n = rate * 2;
     const buf = new ArrayBuffer(44 + n * 2);
     const dv = new DataView(buf);
     const writeAscii = (offset: number, str: string) => {
@@ -132,6 +132,9 @@ class StudioAudioEngine {
     return this.keepAliveUrl;
   }
 
+  private readonly isMobile =
+    typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+
   public setKeepAlive(stationOn: boolean, isPaused = false) {
     if (this.hushPauseTimer) {
       window.clearTimeout(this.hushPauseTimer);
@@ -143,7 +146,7 @@ class StudioAudioEngine {
     }
     this.activeKeepAliveWanted = stationOn && !isPaused;
 
-    if (!stationOn) {
+    if (!stationOn || !this.isMobile) {
       this.stopKeepAliveElement();
       return;
     }
@@ -158,6 +161,7 @@ class StudioAudioEngine {
   }
 
   private startKeepAliveElement() {
+    if (!this.isMobile) return;
     try {
       if (!this.keepAliveEl) {
         this.keepAliveEl = new Audio();

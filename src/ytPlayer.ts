@@ -125,6 +125,18 @@ class YouTubeDeckController {
     } catch {}
   }
 
+  public mute() {
+    try {
+      this.player?.mute?.();
+    } catch {}
+  }
+
+  public unMute() {
+    try {
+      this.player?.unMute?.();
+    } catch {}
+  }
+
   /**
    * Clock-based volume ramp so locked Android screens (where timers throttle to 1Hz)
    * still complete fades accurately on schedule.
@@ -193,6 +205,7 @@ class YouTubeDeckController {
     };
 
     this.pending = p;
+    this.unMute();
     this.setVolume(startVol);
     try {
       this.player.loadVideoById(
@@ -200,6 +213,7 @@ class YouTubeDeckController {
           ? { videoId, startSeconds: Math.floor(startSeconds) }
           : { videoId }
       );
+      this.unMute();
       this.setVolume(startVol);
     } catch {
       p.finish('error');

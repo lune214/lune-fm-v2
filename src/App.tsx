@@ -1432,6 +1432,8 @@ export default function App() {
     studioAudio.stopVoice();
     setSpeakingHostId(null);
     if (currentTrackRef.current && ytDeck.pending) {
+      ytDeck.mute();
+      ytDeck.setVolume(0);
       ytDeck.pause();
     } else {
       loopTokenRef.current += 1;
@@ -1454,14 +1456,17 @@ export default function App() {
     studioAudio.setScreenWakeLock(true);
 
     if (currentTrackRef.current && ytDeck.pending) {
-      // Drop YouTube volume to 0 first so Bluetooth/Android audio focus never blasts at 100%
+      // Keep YouTube hard-muted & at 0 volume while its audio decoder wakes up
+      // so neither Bluetooth nor macOS CoreAudio emits a momentary blast on resume.
+      ytDeck.mute();
       ytDeck.setVolume(0);
       ytDeck.resume();
       window.setTimeout(() => {
         if (onAirRef.current && !pausedRef.current && ytDeck.pending) {
+          ytDeck.unMute();
           ytDeck.fadeTo(masterVolRef.current, 550);
         }
-      }, 120);
+      }, 160);
     } else {
       const nextToken = ++loopTokenRef.current;
       runRadioLoop(nextToken);
