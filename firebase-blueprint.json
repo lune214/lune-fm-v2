@@ -1,0 +1,468 @@
+{
+  "entities": {
+    "StationProfile": {
+      "title": "Station Profile",
+      "description": "Per-account radio station configuration, taste profile, hosts roster, and show schedule",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the station owner",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_-]+$"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "description": "Primary email of the station owner",
+          "maxLength": 320
+        },
+        "stationName": {
+          "type": "string",
+          "description": "Display name of the radio station",
+          "maxLength": 80
+        },
+        "freq": {
+          "type": "string",
+          "description": "FM dial frequency label",
+          "maxLength": 16
+        },
+        "listenerName": {
+          "type": "string",
+          "description": "Listener first name used on air by the hosts",
+          "maxLength": 60
+        },
+        "artists": {
+          "type": "string",
+          "description": "Comma-separated favorite artists list",
+          "maxLength": 8000
+        },
+        "blockedArtists": {
+          "type": "string",
+          "description": "Comma-separated permanently blocked artists",
+          "maxLength": 4000
+        },
+        "autoAdded": {
+          "type": "array",
+          "description": "Artists automatically added after repeated loves"
+        },
+        "tasteNotes": {
+          "type": "string",
+          "description": "Description of the listener's musical taste",
+          "maxLength": 4000
+        },
+        "topics": {
+          "type": "string",
+          "description": "Comma-separated banter topics",
+          "maxLength": 4000
+        },
+        "houseRules": {
+          "type": "string",
+          "description": "On-air rules shared by all hosts",
+          "maxLength": 4000
+        },
+        "briefFocus": {
+          "type": "string",
+          "description": "Editorial focus for daily hip-hop and R&B briefing",
+          "maxLength": 4000
+        },
+        "briefingOn": {
+          "type": "boolean",
+          "description": "Whether daily news briefing airs"
+        },
+        "releasesOn": {
+          "type": "boolean",
+          "description": "Whether daily new releases scan runs"
+        },
+        "preferExplicit": {
+          "type": "boolean",
+          "description": "Whether to prefer explicit studio versions over clean edits"
+        },
+        "growArtists": {
+          "type": "boolean",
+          "description": "Whether to auto-add artists loved twice"
+        },
+        "hostsGrow": {
+          "type": "boolean",
+          "description": "Whether hosts update their weekly taste notes"
+        },
+        "artistMax": {
+          "type": "number",
+          "description": "Maximum plays per artist within the rolling window"
+        },
+        "artistHours": {
+          "type": "number",
+          "description": "Rolling hours window for artist variety cap"
+        },
+        "voiceMode": {
+          "type": "string",
+          "description": "Active voice synthesis engine (expressive, chirp, browser, off)",
+          "maxLength": 24
+        },
+        "directorModel": {
+          "type": "string",
+          "description": "Gemini model ID for Song Picker, Briefing, and New Releases",
+          "maxLength": 80
+        },
+        "hostModel": {
+          "type": "string",
+          "description": "Gemini model ID for host banter and notebooks",
+          "maxLength": 80
+        },
+        "newsHost": {
+          "type": "string",
+          "description": "Host ID assigned to the news desk",
+          "maxLength": 64
+        },
+        "allowedEmails": {
+          "type": "array",
+          "description": "Optional email allowlist for private station access"
+        },
+        "hosts": {
+          "type": "array",
+          "description": "Host agents with personalities, voices, delivery styles, and notebooks"
+        },
+        "schedule": {
+          "type": "array",
+          "description": "Scheduled weekday, weekend, and pop-up radio shows"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds of last update"
+        }
+      },
+      "required": [
+        "ownerId",
+        "ownerEmail",
+        "stationName",
+        "freq",
+        "listenerName",
+        "artists",
+        "blockedArtists",
+        "autoAdded",
+        "tasteNotes",
+        "topics",
+        "houseRules",
+        "briefFocus",
+        "briefingOn",
+        "releasesOn",
+        "preferExplicit",
+        "growArtists",
+        "hostsGrow",
+        "artistMax",
+        "artistHours",
+        "voiceMode",
+        "directorModel",
+        "hostModel",
+        "newsHost",
+        "allowedEmails",
+        "hosts",
+        "schedule",
+        "updatedAt"
+      ]
+    },
+    "UserSecrets": {
+      "title": "User API Secrets",
+      "description": "Server-managed private API keys per account (never readable or writable from browser SDK)",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "geminiKey": {
+          "type": "string",
+          "description": "Google AI Studio Gemini API key",
+          "maxLength": 256
+        },
+        "ytKey": {
+          "type": "string",
+          "description": "Primary YouTube Data API v3 key",
+          "maxLength": 256
+        },
+        "ytKey2": {
+          "type": "string",
+          "description": "Optional backup YouTube Data API v3 key",
+          "maxLength": 256
+        },
+        "ttsKey": {
+          "type": "string",
+          "description": "Optional Cloud Text-to-Speech API key",
+          "maxLength": 256
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch milliseconds of last update"
+        }
+      },
+      "required": ["ownerId", "updatedAt"]
+    },
+    "TrackFeedback": {
+      "title": "Track Feedback",
+      "description": "Listener reaction (love, more, skip) on a specific track",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "trackKey": {
+          "type": "string",
+          "description": "Normalized artist|title lookup key",
+          "maxLength": 300
+        },
+        "artist": {
+          "type": "string",
+          "description": "Track artist name",
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title",
+          "maxLength": 240
+        },
+        "verdict": {
+          "type": "string",
+          "description": "Reaction type: love, more, or skip",
+          "maxLength": 16
+        },
+        "videoId": {
+          "type": "string",
+          "description": "Resolved YouTube video ID if known",
+          "maxLength": 32
+        },
+        "albumArt": {
+          "type": "string",
+          "description": "Square album artwork URL",
+          "maxLength": 600
+        },
+        "album": {
+          "type": "string",
+          "description": "Album or single title",
+          "maxLength": 240
+        },
+        "year": {
+          "type": "string",
+          "description": "Release year",
+          "maxLength": 16
+        },
+        "createdAt": {
+          "type": "number",
+          "description": "Creation timestamp in ms"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Last update timestamp in ms"
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackKey",
+        "artist",
+        "title",
+        "verdict",
+        "videoId",
+        "albumArt",
+        "album",
+        "year",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlayRecord": {
+      "title": "Play History Record",
+      "description": "Individual song play record used for history, repeat cooldowns, and rolling artist variety",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "trackKey": {
+          "type": "string",
+          "description": "Normalized artist|title lookup key",
+          "maxLength": 300
+        },
+        "artist": {
+          "type": "string",
+          "description": "Track artist",
+          "maxLength": 200
+        },
+        "title": {
+          "type": "string",
+          "description": "Track title",
+          "maxLength": 240
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video ID played",
+          "maxLength": 32
+        },
+        "albumArt": {
+          "type": "string",
+          "description": "Album art URL",
+          "maxLength": 600
+        },
+        "showId": {
+          "type": "string",
+          "description": "Show ID during which the track aired",
+          "maxLength": 80
+        },
+        "showName": {
+          "type": "string",
+          "description": "Show display name",
+          "maxLength": 120
+        },
+        "pickedBy": {
+          "type": "string",
+          "description": "Host ID who picked the track",
+          "maxLength": 64
+        },
+        "tag": {
+          "type": "string",
+          "description": "Discovery tag (new, favorite, deep cut, throwback)",
+          "maxLength": 32
+        },
+        "playedAt": {
+          "type": "number",
+          "description": "Timestamp in ms when aired"
+        }
+      },
+      "required": [
+        "ownerId",
+        "trackKey",
+        "artist",
+        "title",
+        "videoId",
+        "albumArt",
+        "showId",
+        "showName",
+        "pickedBy",
+        "tag",
+        "playedAt"
+      ]
+    },
+    "BroadcastSession": {
+      "title": "Broadcast Session",
+      "description": "A listening stretch of a radio show including aired tracks and host transcript",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "showId": {
+          "type": "string",
+          "description": "Show identifier",
+          "maxLength": 80
+        },
+        "showName": {
+          "type": "string",
+          "description": "Show title",
+          "maxLength": 120
+        },
+        "date": {
+          "type": "string",
+          "description": "YYYY-MM-DD local date",
+          "maxLength": 16
+        },
+        "startedAt": {
+          "type": "number",
+          "description": "Start epoch ms"
+        },
+        "lastAt": {
+          "type": "number",
+          "description": "Most recent activity epoch ms"
+        },
+        "notebooked": {
+          "type": "boolean",
+          "description": "Whether host notebooks have been updated from this session"
+        },
+        "cost": {
+          "type": "number",
+          "description": "Estimated API spend in USD"
+        },
+        "tracks": {
+          "type": "array",
+          "description": "Summary list of tracks played during this session"
+        },
+        "log": {
+          "type": "array",
+          "description": "Host dialogue lines aired during this session"
+        }
+      },
+      "required": [
+        "ownerId",
+        "showId",
+        "showName",
+        "date",
+        "startedAt",
+        "lastAt",
+        "notebooked",
+        "cost",
+        "tracks",
+        "log"
+      ]
+    },
+    "BroadcastCache": {
+      "title": "Server Broadcast Cache",
+      "description": "Server-generated daily briefings, new releases scans, YouTube quota counters, and verified track/video metadata",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "kind": {
+          "type": "string",
+          "description": "Record type: briefing, releases, track, ytquota, spend, or gate",
+          "maxLength": 32
+        },
+        "date": {
+          "type": "string",
+          "description": "Associated YYYY-MM-DD date if applicable",
+          "maxLength": 16
+        },
+        "payload": {
+          "type": "object",
+          "description": "Structured server-generated output"
+        },
+        "updatedAt": {
+          "type": "number",
+          "description": "Epoch ms of generation"
+        }
+      },
+      "required": ["ownerId", "kind", "payload", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/stations/{stationId}": {
+      "schema": "StationProfile",
+      "description": "Owner-keyed station configuration, hosts, and show schedule"
+    },
+    "/userSecrets/{secretId}": {
+      "schema": "UserSecrets",
+      "description": "Server-only API keys per user account"
+    },
+    "/feedback/{feedbackId}": {
+      "schema": "TrackFeedback",
+      "description": "Loved, more-like-this, and skipped song verdicts"
+    },
+    "/playHistory/{playId}": {
+      "schema": "PlayRecord",
+      "description": "Chronological song play records for discovery variety and history"
+    },
+    "/sessions/{sessionId}": {
+      "schema": "BroadcastSession",
+      "description": "Show sessions with tracklists and host dialogue logs"
+    },
+    "/broadcastCache/{cacheId}": {
+      "schema": "BroadcastCache",
+      "description": "Server-persisted briefings, releases, track verification cache, and quota stats"
+    }
+  }
+}

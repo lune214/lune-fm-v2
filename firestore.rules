@@ -1,0 +1,343 @@
+rules_version = '2';
+
+// Assumed Data Model:
+// 1. Collection stations (ID: {stationId} == owner Firebase Auth UID)
+//    Fields: ownerId: string (required, immutable, == stationId, 1..128),
+//    ownerEmail: string (required, 0..320, '' or == request.auth.token.email),
+//    stationName: string (required, 1..80), freq: string (required, 1..16), listenerName: string (required, 1..60),
+//    artists: string (required, 0..8000), blockedArtists: string (required, 0..4000), autoAdded: list (required, <= 200),
+//    tasteNotes: string (required, 0..4000), topics: string (required, 0..4000), houseRules: string (required, 0..4000),
+//    briefFocus: string (required, 0..4000), briefingOn: bool (required), releasesOn: bool (required),
+//    preferExplicit: bool (required), growArtists: bool (required), hostsGrow: bool (required),
+//    artistMax: number (required, 1..8), artistHours: number (required, 0.5..12),
+//    voiceMode: string (required, in ['expressive', 'chirp', 'browser', 'off']),
+//    directorModel: string (required, 1..80), hostModel: string (required, 1..80), newsHost: string (required, 1..64),
+//    allowedEmails: list (required, <= 50),
+//    hosts: list (required, 1..8, all elements validated via isValidHostEntry),
+//    schedule: list (required, 1..12, all elements validated via isValidShowEntry),
+//    updatedAt: int (required, 0..request.time + 5m)
+// 2. Collection userSecrets (ID: {secretId} == owner UID) -> server-only API keys managed exclusively via Firebase Admin SDK
+// 3. Collection feedback (ID: {feedbackId} prefixed with <ownerId>_)
+//    Fields: ownerId: string (required, immutable, 1..128), trackKey: string (required, immutable, 1..300),
+//    artist: string (required, 1..200), title: string (required, 1..240),
+//    verdict: string (required, in ['love', 'more', 'skip']), videoId: string (required, 0..32),
+//    albumArt: string (required, 0..600), album: string (required, 0..240), year: string (required, 0..16),
+//    createdAt: int (required, immutable, 0..request.time + 5m), updatedAt: int (required, >= createdAt, <= request.time + 5m)
+// 4. Collection playHistory (ID: {playId} prefixed with <ownerId>_)
+//    Fields: ownerId: string (required, immutable, 1..128), trackKey: string (required, immutable, 1..300),
+//    artist: string (required, 1..200), title: string (required, 1..240), videoId: string (required, 0..32),
+//    albumArt: string (required, 0..600), showId: string (required, 1..80), showName: string (required, 1..120),
+//    pickedBy: string (required, 1..64), tag: string (required, 1..32), playedAt: int (required, immutable, 0..request.time + 5m)
+// 5. Collection sessions (ID: {sessionId} prefixed with <ownerId>_)
+//    Fields: ownerId: string (required, immutable, 1..128), showId: string (required, immutable, 1..80),
+//    showName: string (required, 1..120), date: string (required, 1..16), startedAt: int (required, immutable, 0..request.time + 5m),
+//    lastAt: int (required, >= startedAt, <= request.time + 5m), notebooked: bool (required), cost: number (required, 0..10000),
+//    tracks: list (required, <= 250), log: list (required, <= 400)
+// 6. Collection broadcastCache (ID: {cacheId}) -> server-written briefings, releases, track verification cache, and quota
+//
+// Access Matrix:
+// - stations/{stationId}: get: owner (stationId == request.auth.uid, allowing resource == null on first sign-in);
+//   list: owner (stationId == request.auth.uid && resource.data.ownerId == request.auth.uid);
+//   create: owner (ownerId == request.auth.uid && stationId == request.auth.uid);
+//   update: owner (ownerId immutable); delete: owner
+// - userSecrets/{secretId}: get/list/create/update/delete: nobody (Admin SDK server-only)
+// - feedback/{feedbackId}: get: owner (allowing resource == null only when feedbackId starts with <uid>_);
+//   list: document owner (resource.data.ownerId == request.auth.uid);
+//   create: authenticated owner with feedbackId starting with <uid>_ and ownerId == request.auth.uid;
+//   update: document owner (ownerId, trackKey, createdAt immutable); delete: document owner
+// - playHistory/{playId}: get/list: document owner;
+//   create: authenticated owner with playId starting with <uid>_ and ownerId == request.auth.uid;
+//   update: document owner (ownerId, trackKey, playedAt immutable); delete: document owner
+// - sessions/{sessionId}: get/list: document owner;
+//   create: authenticated owner with sessionId starting with <uid>_ and ownerId == request.auth.uid;
+//   update: document owner (ownerId, showId, startedAt immutable); delete: document owner
+// - broadcastCache/{cacheId}: get: document owner (or resource == null when cacheId starts with <uid>_ for daily listeners);
+//   list: document owner (resource.data.ownerId == request.auth.uid);
+//   create/update/delete: nobody (Admin SDK server-only)
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isOwnPrefixedId(docId) {
+      return isAuthenticated()
+        && docId.size() > request.auth.uid.size() + 1
+        && docId[0:request.auth.uid.size() + 1] == request.auth.uid + '_';
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isBoundedString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEpochMs(val) {
+      return val is int && val >= 0 && val <= request.time.toMillis() + 300000;
+    }
+
+    function isValidOwnerEmail(emailVal) {
+      return isBoundedString(emailVal, 0, 320)
+        && (emailVal == '' || ('email' in request.auth.token && emailVal == request.auth.token.email));
+    }
+
+    function isValidHostEntry(h) {
+      let hostFields = [
+        'id', 'name', 'color', 'enabled', 'gvoice', 'grate', 'delivery',
+        'voiceName', 'pitch', 'rate', 'personality', 'lately', 'latelyAt',
+        'latelyChange', 'notebook'
+      ];
+      return h is map
+        && hasRequiredFields(h, hostFields)
+        && hasOnlyAllowedFields(h, hostFields)
+        && isBoundedString(h.id, 1, 80)
+        && isBoundedString(h.name, 1, 80)
+        && isBoundedString(h.color, 1, 24)
+        && h.enabled is bool
+        && isBoundedString(h.gvoice, 1, 40)
+        && h.grate is number && h.grate >= 0.5 && h.grate <= 2
+        && isBoundedString(h.delivery, 0, 400)
+        && isBoundedString(h.voiceName, 0, 120)
+        && h.pitch is number && h.pitch >= 0.4 && h.pitch <= 2
+        && h.rate is number && h.rate >= 0.5 && h.rate <= 2
+        && isBoundedString(h.personality, 0, 2000)
+        && isBoundedString(h.lately, 0, 600)
+        && h.latelyAt is number && h.latelyAt >= 0
+        && isBoundedString(h.latelyChange, 0, 200)
+        && h.notebook is list && h.notebook.size() <= 10;
+    }
+
+    function isValidHostsList(list) {
+      return list is list && list.size() >= 1 && list.size() <= 8
+        && isValidHostEntry(list[0])
+        && (list.size() < 2 || isValidHostEntry(list[1]))
+        && (list.size() < 3 || isValidHostEntry(list[2]))
+        && (list.size() < 4 || isValidHostEntry(list[3]))
+        && (list.size() < 5 || isValidHostEntry(list[4]))
+        && (list.size() < 6 || isValidHostEntry(list[5]))
+        && (list.size() < 7 || isValidHostEntry(list[6]))
+        && (list.size() < 8 || isValidHostEntry(list[7]));
+    }
+
+    function isValidShowEntry(s) {
+      let showFields = ['id', 'name', 'start', 'days', 'hosts', 'talk', 'about'];
+      return s is map
+        && hasRequiredFields(s, showFields)
+        && hasOnlyAllowedFields(s, showFields)
+        && isBoundedString(s.id, 1, 80)
+        && isBoundedString(s.name, 1, 120)
+        && s.start is int && s.start >= 0 && s.start <= 23
+        && s.days is list && s.days.size() <= 7
+        && s.hosts is list && s.hosts.size() >= 1 && s.hosts.size() <= 8
+        && s.talk in ['chatty', 'balanced', 'light']
+        && isBoundedString(s.about, 0, 2000);
+    }
+
+    function isValidScheduleList(list) {
+      return list is list && list.size() >= 1 && list.size() <= 12
+        && isValidShowEntry(list[0])
+        && (list.size() < 2 || isValidShowEntry(list[1]))
+        && (list.size() < 3 || isValidShowEntry(list[2]))
+        && (list.size() < 4 || isValidShowEntry(list[3]))
+        && (list.size() < 5 || isValidShowEntry(list[4]))
+        && (list.size() < 6 || isValidShowEntry(list[5]))
+        && (list.size() < 7 || isValidShowEntry(list[6]))
+        && (list.size() < 8 || isValidShowEntry(list[7]))
+        && (list.size() < 9 || isValidShowEntry(list[8]))
+        && (list.size() < 10 || isValidShowEntry(list[9]))
+        && (list.size() < 11 || isValidShowEntry(list[10]))
+        && (list.size() < 12 || isValidShowEntry(list[11]));
+    }
+
+    function isValidStation(data) {
+      let fields = [
+        'ownerId', 'ownerEmail', 'stationName', 'freq', 'listenerName',
+        'artists', 'blockedArtists', 'autoAdded', 'tasteNotes', 'topics',
+        'houseRules', 'briefFocus', 'briefingOn', 'releasesOn', 'preferExplicit',
+        'growArtists', 'hostsGrow', 'artistMax', 'artistHours', 'voiceMode',
+        'directorModel', 'hostModel', 'newsHost', 'allowedEmails', 'hosts',
+        'schedule', 'updatedAt'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isBoundedString(data.ownerId, 1, 128)
+        && isValidOwnerEmail(data.ownerEmail)
+        && isBoundedString(data.stationName, 1, 80)
+        && isBoundedString(data.freq, 1, 16)
+        && isBoundedString(data.listenerName, 1, 60)
+        && isBoundedString(data.artists, 0, 8000)
+        && isBoundedString(data.blockedArtists, 0, 4000)
+        && data.autoAdded is list && data.autoAdded.size() <= 200
+        && (data.autoAdded.size() == 0 || isBoundedString(data.autoAdded[0], 1, 120))
+        && isBoundedString(data.tasteNotes, 0, 4000)
+        && isBoundedString(data.topics, 0, 4000)
+        && isBoundedString(data.houseRules, 0, 4000)
+        && isBoundedString(data.briefFocus, 0, 4000)
+        && data.briefingOn is bool
+        && data.releasesOn is bool
+        && data.preferExplicit is bool
+        && data.growArtists is bool
+        && data.hostsGrow is bool
+        && data.artistMax is number && data.artistMax >= 1 && data.artistMax <= 8
+        && data.artistHours is number && data.artistHours >= 0.5 && data.artistHours <= 12
+        && data.voiceMode in ['expressive', 'chirp', 'browser', 'off']
+        && isBoundedString(data.directorModel, 1, 80)
+        && isBoundedString(data.hostModel, 1, 80)
+        && isBoundedString(data.newsHost, 1, 64)
+        && data.allowedEmails is list && data.allowedEmails.size() <= 50
+        && (data.allowedEmails.size() == 0 || isBoundedString(data.allowedEmails[0], 3, 320))
+        && isValidHostsList(data.hosts)
+        && isValidScheduleList(data.schedule)
+        && isValidEpochMs(data.updatedAt);
+    }
+
+    function isValidFeedback(data) {
+      let fields = [
+        'ownerId', 'trackKey', 'artist', 'title', 'verdict',
+        'videoId', 'albumArt', 'album', 'year', 'createdAt', 'updatedAt'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isBoundedString(data.ownerId, 1, 128)
+        && isBoundedString(data.trackKey, 1, 300)
+        && isBoundedString(data.artist, 1, 200)
+        && isBoundedString(data.title, 1, 240)
+        && data.verdict in ['love', 'more', 'skip']
+        && isBoundedString(data.videoId, 0, 32)
+        && isBoundedString(data.albumArt, 0, 600)
+        && isBoundedString(data.album, 0, 240)
+        && isBoundedString(data.year, 0, 16)
+        && isValidEpochMs(data.createdAt)
+        && isValidEpochMs(data.updatedAt)
+        && data.createdAt <= data.updatedAt;
+    }
+
+    function isValidPlayRecord(data) {
+      let fields = [
+        'ownerId', 'trackKey', 'artist', 'title', 'videoId',
+        'albumArt', 'showId', 'showName', 'pickedBy', 'tag', 'playedAt'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isBoundedString(data.ownerId, 1, 128)
+        && isBoundedString(data.trackKey, 1, 300)
+        && isBoundedString(data.artist, 1, 200)
+        && isBoundedString(data.title, 1, 240)
+        && isBoundedString(data.videoId, 0, 32)
+        && isBoundedString(data.albumArt, 0, 600)
+        && isBoundedString(data.showId, 1, 80)
+        && isBoundedString(data.showName, 1, 120)
+        && isBoundedString(data.pickedBy, 1, 64)
+        && isBoundedString(data.tag, 1, 32)
+        && isValidEpochMs(data.playedAt);
+    }
+
+    function isValidSession(data) {
+      let fields = [
+        'ownerId', 'showId', 'showName', 'date', 'startedAt',
+        'lastAt', 'notebooked', 'cost', 'tracks', 'log'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isBoundedString(data.ownerId, 1, 128)
+        && isBoundedString(data.showId, 1, 80)
+        && isBoundedString(data.showName, 1, 120)
+        && isBoundedString(data.date, 1, 16)
+        && isValidEpochMs(data.startedAt)
+        && isValidEpochMs(data.lastAt)
+        && data.startedAt <= data.lastAt
+        && data.notebooked is bool
+        && data.cost is number && data.cost >= 0 && data.cost <= 10000
+        && data.tracks is list && data.tracks.size() <= 250
+        && (data.tracks.size() == 0 || (data.tracks[0] is map && data.tracks[0].keys().size() <= 12))
+        && data.log is list && data.log.size() <= 400
+        && (data.log.size() == 0 || (data.log[0] is map && data.log[0].keys().size() <= 4));
+    }
+
+    match /stations/{stationId} {
+      allow get: if isOwner(stationId) && (resource == null || resource.data.ownerId == request.auth.uid);
+      allow list: if isOwner(stationId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isOwner(stationId)
+        && request.resource.data.ownerId == stationId
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidStation(request.resource.data);
+      allow update: if isOwner(stationId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId'])
+        && isValidStation(request.resource.data);
+      allow delete: if isOwner(stationId) && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /userSecrets/{secretId} {
+      allow read, write: if false;
+    }
+
+    match /feedback/{feedbackId} {
+      allow get: if isAuthenticated()
+        && ((resource != null && resource.data.ownerId == request.auth.uid)
+            || (resource == null && isOwnPrefixedId(feedbackId)));
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isOwnPrefixedId(feedbackId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidFeedback(request.resource.data);
+      allow update: if isAuthenticated()
+        && isOwnPrefixedId(feedbackId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'trackKey', 'createdAt'])
+        && isValidFeedback(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /playHistory/{playId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isOwnPrefixedId(playId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidPlayRecord(request.resource.data);
+      allow update: if isAuthenticated()
+        && isOwnPrefixedId(playId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'trackKey', 'playedAt'])
+        && isValidPlayRecord(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /sessions/{sessionId} {
+      allow get, list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create: if isAuthenticated()
+        && isOwnPrefixedId(sessionId)
+        && request.resource.data.ownerId == request.auth.uid
+        && isValidSession(request.resource.data);
+      allow update: if isAuthenticated()
+        && isOwnPrefixedId(sessionId)
+        && resource.data.ownerId == request.auth.uid
+        && areImmutableFieldsUnchanged(['ownerId', 'showId', 'startedAt'])
+        && isValidSession(request.resource.data);
+      allow delete: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+    }
+
+    match /broadcastCache/{cacheId} {
+      allow get: if isAuthenticated()
+        && ((resource != null && resource.data.ownerId == request.auth.uid)
+            || (resource == null && isOwnPrefixedId(cacheId)));
+      allow list: if isAuthenticated() && resource.data.ownerId == request.auth.uid;
+      allow create, update, delete: if false;
+    }
+  }
+}
