@@ -1447,15 +1447,21 @@ export default function App() {
       return;
     }
     if (!pausedRef.current) return;
-    studioAudio.unlock();
+    studioAudio.unlock(true);
     pausedRef.current = false;
     setPaused(false);
     studioAudio.setKeepAlive(true, false);
     studioAudio.setScreenWakeLock(true);
 
     if (currentTrackRef.current && ytDeck.pending) {
+      // Drop YouTube volume to 0 first so Bluetooth/Android audio focus never blasts at 100%
+      ytDeck.setVolume(0);
       ytDeck.resume();
-      ytDeck.fadeTo(masterVolRef.current, 700);
+      window.setTimeout(() => {
+        if (onAirRef.current && !pausedRef.current && ytDeck.pending) {
+          ytDeck.fadeTo(masterVolRef.current, 550);
+        }
+      }, 120);
     } else {
       const nextToken = ++loopTokenRef.current;
       runRadioLoop(nextToken);

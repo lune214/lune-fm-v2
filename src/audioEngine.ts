@@ -31,20 +31,35 @@ class StudioAudioEngine {
   }
 
   private activeKeepAliveWanted = false;
+  private hasUnlocked = false;
+  private keepAliveFadeTimer: number | null = null;
 
   /**
    * Unlocks Web Audio API, HTMLAudio keep-alive, and SpeechSynthesis during a user tap.
    * Essential on Android Chrome so subsequent host clips and song transitions keep firing
-   * even after the phone screen locks.
+   * even after the phone screen locks. Only runs the one-time HTMLAudio/TTS unlock on the
+   * first gesture so resuming playback never causes audio-stream pops or blasts.
    */
-  public unlock() {
-    try {
-      if (this.fallbackEl.paused) {
-        this.fallbackEl.src = SILENT_WAV;
-        const p = this.fallbackEl.play();
-        if (p && p.catch) p.catch(() => {});
-      }
-    } catch {}
+  public unlock(isResume = false) {
+    if (!isResume && !this.hasUnlocked) {
+      this.hasUnlocked = true;
+      try {
+        if (this.fallbackEl.paused) {
+          this.fallbackEl.volume = 0;
+          this.fallbackEl.src = SILENT_WAV;
+          const p = this.fallbackEl.play();
+          if (p && p.catch) p.catch(() => {});
+        }
+      } catch {}
+
+      try {
+        if ('speechSynthesis' in window) {
+          const u = new SpeechSynthesisUtterance(' ');
+          u.volume = 0;
+          window.speechSynthesis.speak(u);
+        }
+      } catch {}
+    }
 
     try {
       if (!this.actx) {
@@ -75,23 +90,20 @@ class StudioAudioEngine {
         }
       }
       if (this.actx && this.actx.state !== 'running' && this.actx.state !== 'closed') {
+        if (this.voiceBus) {
+          this.voiceBus.gain.cancelScheduledValues(this.actx.currentTime);
+          this.voiceBus.gain.setValueAtTime(0, this.actx.currentTime);
+        }
         this.actx.resume().catch(() => {});
-      }
-    } catch {}
-
-    try {
-      if ('speechSynthesis' in window) {
-        const u = new SpeechSynthesisUtterance(' ');
-        u.volume = 0;
-        window.speechSynthesis.speak(u);
       }
     } catch {}
   }
 
   private getKeepAliveWavUrl(): string {
     if (this.keepAliveUrl) return this.keepAliveUrl;
-    // 12-second seamless 25 Hz sub-audible hum (300 exact cycles at 8000 Hz sample rate).
-    // Keeps Android Chrome treating Lune FM as an active foreground media session between songs & host lines.
+    // 12-second seamless near-zero PCM loop (-90 dBFS).
+    // Quiet enough to be completely inaudible on headphones and car amps while still
+    // keeping Android Chrome treating Lune FM as an active foreground media session.
     const rate = 8000;
     const n = rate * 12;
     const buf = new ArrayBuffer(44 + n * 2);
@@ -113,7 +125,7 @@ class StudioAudioEngine {
     writeAscii(36, 'data');
     dv.setUint32(40, n * 2, true);
     for (let i = 0; i < n; i++) {
-      const sample = Math.round(Math.sin((2 * Math.PI * 25 * i) / rate) * 95);
+      const sample = Math.round(Math.sin((2 * Math.PI * 25 * i) / rate) * 1);
       dv.setInt16(44 + i * 2, sample, true);
     }
     this.keepAliveUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
@@ -124,6 +136,10 @@ class StudioAudioEngine {
     if (this.hushPauseTimer) {
       window.clearTimeout(this.hushPauseTimer);
       this.hushPauseTimer = null;
+    }
+    if (this.keepAliveFadeTimer) {
+      window.clearTimeout(this.keepAliveFadeTimer);
+      this.keepAliveFadeTimer = null;
     }
     this.activeKeepAliveWanted = stationOn && !isPaused;
 
@@ -147,11 +163,13 @@ class StudioAudioEngine {
         this.keepAliveEl = new Audio();
         this.keepAliveEl.loop = true;
         this.keepAliveEl.preload = 'auto';
+        this.keepAliveEl.volume = 0.01;
       }
       if (!this.keepAliveEl.src) {
         this.keepAliveEl.src = this.getKeepAliveWavUrl();
       }
       if (this.keepAliveEl.paused) {
+        this.keepAliveEl.volume = 0.01;
         const p = this.keepAliveEl.play();
         if (p && p.catch) p.catch(() => {});
       }
@@ -303,6 +321,12 @@ class StudioAudioEngine {
       };
 
       try {
+        if (this.voiceBus) {
+          const tNow = this.actx.currentTime;
+          this.voiceBus.gain.cancelScheduledValues(tNow);
+          this.voiceBus.gain.setValueAtTime(0, tNow);
+          this.voiceBus.gain.linearRampToValueAtTime(1.0, tNow + 0.035);
+        }
         src = this.actx.createBufferSource();
         src.buffer = buf;
         src.connect(this.voiceBus || this.actx.destination);
@@ -352,6 +376,7 @@ class StudioAudioEngine {
       this.fallbackEl.onended = () => finish(true);
       this.fallbackEl.onerror = () => finish(false);
       const safety = window.setTimeout(() => finish(true), 85_000);
+      this.fallbackEl.volume = 1;
       this.fallbackEl.src = url;
       const p = this.fallbackEl.play();
       if (p && p.catch) p.catch(() => finish(false));
