@@ -259,6 +259,13 @@ export default function App() {
   const [speakingHostId, setSpeakingHostId] = useState<string | null>(null);
   const [captions, setCaptions] = useState<DialogueLine[]>([]);
   const [masterVolume, setMasterVolume] = useState(100);
+  const [voiceVolume, setVoiceVolume] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('lune_voice_vol'));
+      if (Number.isFinite(saved) && saved >= 0 && saved <= 100) return saved;
+    } catch {}
+    return 65;
+  });
   const [trackProgress, setTrackProgress] = useState({ current: 0, duration: 0 });
   const [tapHint, setTapHint] = useState(false);
   const [swappingVersion, setSwappingVersion] = useState(false);
@@ -496,6 +503,7 @@ export default function App() {
 
   /* ---------- YouTube & Lock-Screen MediaSession Wiring ---------- */
   useEffect(() => {
+    studioAudio.setVoiceVolume(voiceVolume);
     ytDeck.onTapHintChange = (v) => setTapHint(v);
     ytDeck.onExternalPauseChange = (extPaused) => {
       if (!onAirRef.current) return;
@@ -1251,7 +1259,7 @@ export default function App() {
     syncCurrentSessionToFirestore(blk, false);
 
     let overSpoken = overLines.length === 0;
-    const vids = track.videoIds || [];
+    let vids = track.videoIds || [];
 
     for (let idx = track.vi || 0; idx < vids.length; idx++) {
       track.vi = idx;
@@ -1348,7 +1356,8 @@ export default function App() {
 
       if (!onAirRef.current || loopTokenRef.current !== token) return;
       if (outcome === 'swap') {
-        // Re-read potentially updated videoIds on track
+        // Re-read updated videoIds on track so we actually play the swapped upload
+        vids = track.videoIds || [];
         idx = (track.vi || 0) - 1;
         continue;
       }
@@ -2492,8 +2501,9 @@ export default function App() {
                       <SkipForward size={18} />
                       Skip
                     </button>
-                    <label className="vol-control" aria-label="Volume">
-                      <Volume2 size={16} color="var(--muted)" />
+                    <label className="vol-control" aria-label="Music volume" title="Music volume">
+                      <Volume2 size={15} color="var(--muted)" />
+                      <span className="vol-label">Music</span>
                       <input
                         type="range"
                         min={0}
@@ -2504,6 +2514,24 @@ export default function App() {
                           setMasterVolume(v);
                           masterVolRef.current = v;
                           ytDeck.setVolume(v);
+                        }}
+                      />
+                    </label>
+                    <label className="vol-control" aria-label="Host voice volume" title="Host voice volume">
+                      <Mic size={15} color="var(--muted)" />
+                      <span className="vol-label">Host</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        value={voiceVolume}
+                        onChange={(e) => {
+                          const v = Number(e.target.value);
+                          setVoiceVolume(v);
+                          studioAudio.setVoiceVolume(v);
+                          try {
+                            localStorage.setItem('lune_voice_vol', String(v));
+                          } catch {}
                         }}
                       />
                     </label>

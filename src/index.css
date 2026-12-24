@@ -677,7 +677,7 @@ a {
 .vol-control {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   padding: 0 10px;
   height: 44px;
   border-radius: 999px;
@@ -685,8 +685,15 @@ a {
   background: var(--bg-elevated);
 }
 
+.vol-label {
+  font: 500 0.7rem/1 var(--f-mono);
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
 .vol-control input[type='range'] {
-  width: 78px;
+  width: 68px;
   accent-color: var(--accent);
 }
 

@@ -33,6 +33,22 @@ class StudioAudioEngine {
   private activeKeepAliveWanted = false;
   private hasUnlocked = false;
   private keepAliveFadeTimer: number | null = null;
+  private voiceVolume = 0.65;
+
+  public setVoiceVolume(pct: number) {
+    const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 65));
+    this.voiceVolume = clamped / 100;
+    try {
+      if (this.voiceBus && this.actx && this.actx.state === 'running') {
+        const now = this.actx.currentTime;
+        this.voiceBus.gain.cancelScheduledValues(now);
+        this.voiceBus.gain.setTargetAtTime(this.voiceVolume, now, 0.02);
+      }
+      if (!this.fallbackEl.paused && this.fallbackEl.src !== SILENT_WAV) {
+        this.fallbackEl.volume = this.voiceVolume;
+      }
+    } catch {}
+  }
 
   /**
    * Unlocks Web Audio API, HTMLAudio keep-alive, and SpeechSynthesis during a user tap.
@@ -74,7 +90,7 @@ class StudioAudioEngine {
           this.freqBins = new Uint8Array(this.analyser.frequencyBinCount);
 
           this.voiceBus = this.actx.createGain();
-          this.voiceBus.gain.value = 1.0;
+          this.voiceBus.gain.value = this.voiceVolume;
           this.voiceBus.connect(this.analyser);
           this.analyser.connect(this.actx.destination);
 
@@ -223,7 +239,7 @@ class StudioAudioEngine {
     try {
       const t0 = this.actx.currentTime + 0.02;
       const master = this.actx.createGain();
-      master.gain.value = 0.1;
+      master.gain.value = 0.08 * this.voiceVolume;
       master.connect(this.analyser || this.actx.destination);
 
       [392, 493.88, 587.33, 739.99].forEach((freq, i) => {
@@ -329,7 +345,7 @@ class StudioAudioEngine {
           const tNow = this.actx.currentTime;
           this.voiceBus.gain.cancelScheduledValues(tNow);
           this.voiceBus.gain.setValueAtTime(0, tNow);
-          this.voiceBus.gain.linearRampToValueAtTime(1.0, tNow + 0.035);
+          this.voiceBus.gain.linearRampToValueAtTime(this.voiceVolume, tNow + 0.035);
         }
         src = this.actx.createBufferSource();
         src.buffer = buf;
@@ -380,7 +396,7 @@ class StudioAudioEngine {
       this.fallbackEl.onended = () => finish(true);
       this.fallbackEl.onerror = () => finish(false);
       const safety = window.setTimeout(() => finish(true), 85_000);
-      this.fallbackEl.volume = 1;
+      this.fallbackEl.volume = this.voiceVolume;
       this.fallbackEl.src = url;
       const p = this.fallbackEl.play();
       if (p && p.catch) p.catch(() => finish(false));
@@ -467,6 +483,7 @@ class StudioAudioEngine {
         }
         u.rate = rate;
         u.pitch = pitch;
+        u.volume = this.voiceVolume;
         u.onend = nextChunk;
         u.onerror = finish;
         try {

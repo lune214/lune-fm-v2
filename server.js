@@ -911,14 +911,19 @@ async function resolveTrackOnServer({ uid, secrets, artist, title, preferExplici
   }
   ranked.sort((a, b) => b.score - a.score);
 
-  if (preferExplicit) {
+  if (preferExplicit || extraQuery.includes('explicit')) {
     const nonClean = ranked.filter(
       (v) => !versionHint(v.title, searchTitle).clean && !versionHint(v.desc, searchTitle).clean
     );
     if (nonClean.length) ranked = nonClean;
   }
 
-  const videoIds = [...new Set([...ranked.slice(0, 5).map((v) => v.id), ...savedIds])].slice(0, 6);
+  const freshIds = ranked.slice(0, 5).map((v) => v.id);
+  const videoIds = (
+    extraQuery && badVideoId && freshIds.length
+      ? freshIds
+      : [...new Set([...freshIds, ...savedIds])]
+  ).slice(0, 6);
   const thumbFallback = videoIds[0] ? `https://i.ytimg.com/vi/${videoIds[0]}/hqdefault.jpg` : '';
   if (!meta.albumArt && thumbFallback) meta.albumArt = thumbFallback;
 
@@ -1555,11 +1560,11 @@ app.post('/api/radio/resolve', requireAuth, async (req, res) => {
 
 // Report wrong version & swap
 const WRONG_CFG = {
-  censored: { extra: 'explicit', drop: '' },
+  censored: { extra: 'explicit audio', drop: '' },
   altered: { extra: 'official audio', drop: '' },
   live: { extra: 'official audio', drop: 'live' },
   instrumental: { extra: 'official audio', drop: 'instrumental' },
-  song: { extra: '', drop: '' },
+  song: { extra: 'official audio', drop: '' },
 };
 
 app.post('/api/radio/wrong-version', requireAuth, async (req, res) => {
