@@ -1441,9 +1441,12 @@ export default function App() {
     studioAudio.stopVoice();
     setSpeakingHostId(null);
     if (currentTrackRef.current && ytDeck.pending) {
-      ytDeck.mute();
-      ytDeck.setVolume(0);
-      ytDeck.pause();
+      const pv = ytDeck.pending;
+      ytDeck.fadeTo(0, 120).then(() => {
+        if (pausedRef.current && ytDeck.pending === pv) {
+          ytDeck.pause();
+        }
+      });
     } else {
       loopTokenRef.current += 1;
       setStatusLabel('');
@@ -1465,17 +1468,15 @@ export default function App() {
     studioAudio.setScreenWakeLock(true);
 
     if (currentTrackRef.current && ytDeck.pending) {
-      // Keep YouTube hard-muted & at 0 volume while its audio decoder wakes up
-      // so neither Bluetooth nor macOS CoreAudio emits a momentary blast on resume.
-      ytDeck.mute();
+      // Avoid hard mute/unMute toggles (which click/pop on Firefox + macOS wired DACs).
+      // Keep volume at 0 while the audio sink reopens, then ease up smoothly.
       ytDeck.setVolume(0);
       ytDeck.resume();
       window.setTimeout(() => {
         if (onAirRef.current && !pausedRef.current && ytDeck.pending) {
-          ytDeck.unMute();
-          ytDeck.fadeTo(masterVolRef.current, 550);
+          ytDeck.fadeTo(masterVolRef.current, 450);
         }
-      }, 160);
+      }, 220);
     } else {
       const nextToken = ++loopTokenRef.current;
       runRadioLoop(nextToken);

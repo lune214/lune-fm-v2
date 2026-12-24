@@ -139,7 +139,8 @@ class YouTubeDeckController {
 
   /**
    * Clock-based volume ramp so locked Android screens (where timers throttle to 1Hz)
-   * still complete fades accurately on schedule.
+   * still complete fades accurately on schedule. Uses 25ms steps and a gentle ease-in
+   * curve when fading up from silence to eliminate clicks/pops on wired DACs.
    */
   public fadeTo(target: number, durationMs: number): Promise<void> {
     if (this.fadeInterval) {
@@ -154,15 +155,17 @@ class YouTubeDeckController {
         resolve();
         return;
       }
+      const easingUp = target > from && from <= 5;
       this.fadeInterval = window.setInterval(() => {
-        const f = Math.min(1, (Date.now() - t0) / durationMs);
+        const linear = Math.min(1, (Date.now() - t0) / durationMs);
+        const f = easingUp ? linear * linear : linear;
         this.setVolume(from + (target - from) * f);
-        if (f >= 1) {
+        if (linear >= 1) {
           if (this.fadeInterval) window.clearInterval(this.fadeInterval);
           this.fadeInterval = null;
           resolve();
         }
-      }, 65);
+      }, 25);
     });
   }
 

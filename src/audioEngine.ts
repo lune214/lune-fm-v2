@@ -108,7 +108,7 @@ class StudioAudioEngine {
       if (this.actx && this.actx.state !== 'running' && this.actx.state !== 'closed') {
         if (this.voiceBus) {
           this.voiceBus.gain.cancelScheduledValues(this.actx.currentTime);
-          this.voiceBus.gain.setValueAtTime(0, this.actx.currentTime);
+          this.voiceBus.gain.setTargetAtTime(0, this.actx.currentTime, 0.01);
         }
         this.actx.resume().catch(() => {});
       }
