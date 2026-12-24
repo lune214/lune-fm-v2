@@ -481,18 +481,27 @@ const ALTERED = [
 ];
 const LIVE_RES = [
   /[([][^)\]]*\blive\b[^)\]]*[)\]]/,
-  /\blive (at|from|in|on|session|sessions|performance|version|recording|acoustic|set)\b/,
+  /\blive (at|from|in|on|session|sessions|performance|version|recording|acoustic|set|audio|video|album|tour|20\d{2}|19\d{2})\b/,
   /\s[-–|:]\s*live\b/,
-  /\b(tiny desk|audiotree|a colors show|colors show|sofar sounds|live lounge|mtv unplugged|unplugged|vevo (dscvr|lift|ctrl)|in concert|concert|on stage|performance video|live performance)\b/,
+  /\b(official live|recorded live|performed live|full concert|world tour|tour film|tiny desk|npr music|audiotree|a colors show|colors show|sofar sounds|live lounge|bbc radio 1|kexp|triple j|like a version|mtv unplugged|unplugged|vevo (dscvr|lift|ctrl)|in concert|concert|on stage|performance video|live performance|late show|tonight show|jimmy fallon|stephen colbert|seth meyers|kimmel|saturday night live|\bsnl\b|coachella|glastonbury|lollapalooza|rolling loud|boiler room|mahogany session|acoustic session|acoustic version|studio session|rooftop)\b/,
 ];
+const LIVE_CHANNEL_RE =
+  /\b(kexp|npr music|colorsxstudios|a colors show|audiotree|sofar sounds|boiler room|triple j|bbc radio 1|mahogany|vevo (dscvr|lift|ctrl)|mtv unplugged|tiny desk)\b/i;
+const LIVE_DESC_RE =
+  /\b(recorded live|performed live|live at|live from|live in|live on stage|official live|tiny desk concert)\b/i;
 const BEAT_RES = [
   /\btype\s*beat\b/, /\bbeats?\b/, /[([]\s*free\s*[)\]]/, /\bfree for profit\b/,
   /\bfor profit\b/, /\bboom ?bap instrumental\b/, /\bprod\.? by .* x /,
 ];
 const BEAT_CHANNEL = /beats?\b|instrumentals?\b|\bprod\b|producer|type ?beat/i;
 const INST_RES = [
-  /\binstrumentals?\b/, /[([]\s*inst\.?\s*[)\]]/, /\bkaraoke\b/, /\boff vocal\b/,
-  /\bbacking track\b/, /\bno vocals?\b/, /\bbeat only\b/, /\bacapella\b|\ba cappella\b/,
+  /\binstrumentals?\b/, /[([]\s*inst\.?\s*[)\]]/, /\binst\.?\s+version\b/, /\bkaraoke\b/,
+  /\boff vocal\b/, /\bno vocals?\b/, /\bwithout vocals?\b/, /\bw\/o vocals?\b/,
+  /\bbacking track\b/, /\bbeat only\b/, /\bminus one\b/, /\bplay ?along\b/,
+  /\bdrumless\b/, /\bguitarless\b/, /\bpiano (cover|version)\b/, /\bguitar (cover|version)\b/,
+  /\bviolin cover\b/, /\borchestral version\b/, /\bmusic box\b/, /\blullaby\b/,
+  /\b8-?bit\b/, /\blo-?fi (cover|version|beat|remix)\b/, /\breproduction\b/,
+  /\bacapella\b|\ba cappella\b/,
 ];
 const CLEAN_RE =
   /[([]\s*(clean|edited|censored)(\s+(version|audio|edit))?\s*[)\]]|\b(clean|edited|censored) version\b|\bclean (audio|edit)\b|\bradio (edit|version)\b|\btv (version|track)\b|\bkidz bop\b|\bcensored\b/i;
@@ -519,13 +528,21 @@ function autoLines(desc) {
 function versionKind(v, artist, title) {
   const s = String(title || '').toLowerCase();
   const a = String(artist || '').toLowerCase();
-  const hay = `${String(v.title || '').toLowerCase()}\n${autoLines(v.desc)}`;
+  const rawTitle = String(v.title || '').toLowerCase();
+  const rawChan = String(v.channel || '');
+  const hay = `${rawTitle}\n${autoLines(v.desc)}`;
   const hit = (res) => res.some((re) => re.test(hay) && !re.test(s) && !re.test(a));
   if (hit(INST_RES) || hit(BEAT_RES)) return 'instrumental';
-  if (BEAT_CHANNEL.test(v.channel || '') && !BEAT_CHANNEL.test(s) && !norm(v.channel || '').includes(mainArtist(artist))) {
+  if (BEAT_CHANNEL.test(rawChan) && !BEAT_CHANNEL.test(s) && !norm(rawChan).includes(mainArtist(artist))) {
     return 'instrumental';
   }
   if (hit(LIVE_RES)) return 'live';
+  if (LIVE_CHANNEL_RE.test(rawChan) && !LIVE_CHANNEL_RE.test(s) && !LIVE_CHANNEL_RE.test(a)) {
+    return 'live';
+  }
+  if (LIVE_DESC_RE.test(String(v.desc || '').slice(0, 600)) && !/\blive\b/.test(s)) {
+    return 'live';
+  }
   return '';
 }
 
@@ -577,6 +594,8 @@ function blockedVideo(it, country = 'US') {
 }
 
 function scoreVideo(v, artist, title, preferExplicit = true, expectedDurationSec = 0, censoredSet = new Set()) {
+  if (versionKind(v, artist, title)) return -999;
+
   const t = norm(v.title);
   const c = norm(v.channel);
   const a = norm(artist);
@@ -604,7 +623,6 @@ function scoreVideo(v, artist, title, preferExplicit = true, expectedDurationSec
   for (const re of ALTERED) {
     if (re.test(t) && !re.test(s)) sc -= 30;
   }
-  if (versionKind(v, artist, title)) sc -= 30;
   if (/\blyrics?\b/.test(t)) sc -= 1;
   if (!hasArtist(v, artist)) sc -= 30;
   if (v.category) {
@@ -1386,6 +1404,7 @@ app.post('/api/radio/plan', requireAuth, async (req, res) => {
       '',
       'Rules:',
       '- Only pick real songs that exist on streaming platforms. Use the exact official song title and primary artist name.',
+      '- Only pick standard studio/album tracks with vocals. NEVER pick live recordings, concert/unplugged/session versions, or instrumental/karaoke/beat-only tracks (unless the listener explicitly asks for one in a call-in request).',
       '- Never repeat any song from the recently played list or the already-queued list.',
       '- Variety is essential: never two songs by the same artist in one set, and respect the heavy-rotation exclusions. Use loved songs as a compass for texture, register, and mood rather than replaying the same five names.',
       '- Dig past the surface: mix beloved catalog cuts with second- and third-tier artists that fans of that lane adore.',

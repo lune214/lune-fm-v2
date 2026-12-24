@@ -273,8 +273,24 @@ class YouTubeDeckController {
         (words.length > 0 && words.filter((w) => ytTitle.includes(w)).length / words.length >= 0.6);
       const artistMatch = ytTitle.includes(ma) || ytAuthor.includes(ma);
       if (!titleMatch && !artistMatch) return 'wrong-song';
-      if (/\btype\s*beat\b|\bkaraoke\b|\bfree for profit\b/i.test(vd.title) && !/\btype\s*beat\b/i.test(track.title)) {
+      const rawTitle = String(vd.title || '');
+      const rawAuthor = String(vd.author || '');
+      const reqTitle = String(track.title || '');
+      const reqArtist = String(track.artist || '');
+      const instRe =
+        /\b(type\s*beat|karaoke|free for profit|instrumental|off vocal|no vocals?|without vocals?|backing track|beat only|minus one|play ?along|piano cover|piano version|guitar cover|violin cover|8-?bit|music box|lullaby|acapella|a cappella)\b|[([]\s*inst\.?\s*[)\]]/i;
+      if (instRe.test(rawTitle) && !instRe.test(reqTitle) && !instRe.test(reqArtist)) {
         return 'instrumental';
+      }
+      const liveTitleRe =
+        /[([][^)\]]*\blive\b[^)\]]*[)\]]|\blive (at|from|in|on|session|sessions|performance|version|recording|acoustic|set|audio|video|album|tour|20\d{2}|19\d{2})\b|\s[-–|:]\s*live\b|\b(official live|tiny desk|npr music|audiotree|a colors show|colors show|sofar sounds|live lounge|bbc radio 1|kexp|triple j|like a version|mtv unplugged|unplugged|vevo (dscvr|lift|ctrl)|in concert|concert|on stage|performance video|live performance|acoustic session|acoustic version|studio session|coachella|glastonbury|lollapalooza|rolling loud|boiler room)\b/i;
+      const liveChanRe =
+        /\b(kexp|npr music|colorsxstudios|a colors show|audiotree|sofar sounds|boiler room|triple j|bbc radio 1|mahogany|vevo (dscvr|lift|ctrl)|mtv unplugged|tiny desk)\b/i;
+      if (
+        (liveTitleRe.test(rawTitle) && !liveTitleRe.test(reqTitle) && !liveTitleRe.test(reqArtist)) ||
+        (liveChanRe.test(rawAuthor) && !liveChanRe.test(reqTitle) && !liveChanRe.test(reqArtist))
+      ) {
+        return 'live';
       }
       return '';
     } catch {
