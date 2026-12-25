@@ -215,6 +215,15 @@ function sanitizeStationPayload(st: StationProfile, uid: string, email: string):
       .slice(0, 50),
     hosts: cleanHosts,
     schedule: cleanSchedule,
+    listenerBio: String(st.listenerBio || '').slice(0, 4000),
+    avoidTopics: String(st.avoidTopics || '').slice(0, 2000),
+    listenerMemory: (Array.isArray(st.listenerMemory) ? st.listenerMemory : [])
+      .map((m) => String(m || '').trim().slice(0, 180))
+      .filter(Boolean)
+      .slice(0, 30),
+    playlistUrl: String(st.playlistUrl || '').trim().slice(0, 400),
+    playlistSyncedAt: Math.max(0, Math.floor(Number(st.playlistSyncedAt) || 0)),
+    playlistTrackCount: Math.max(0, Math.min(5000, Math.floor(Number(st.playlistTrackCount) || 0))),
     updatedAt: Date.now(),
   };
 }
@@ -284,6 +293,10 @@ export default function App() {
   const [keyTestResults, setKeyTestResults] = useState<{ ok: boolean; label: string }[]>([]);
   const [importingBackup, setImportingBackup] = useState(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const [playlistUrlInput, setPlaylistUrlInput] = useState('');
+  const [syncingPlaylist, setSyncingPlaylist] = useState(false);
+  const [newMemoryInput, setNewMemoryInput] = useState('');
+  const preMuteVolRef = useRef<number>(100);
 
   // Mutable refs for autonomous radio loop
   const stationRef = useRef(station);
@@ -526,6 +539,66 @@ export default function App() {
       },
       onSkip: () => skipCurrent(),
     });
+  }, []);
+
+  // Desktop / Mac keyboard shortcuts (ignored while typing in form fields)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const el = document.activeElement as HTMLElement | null;
+      const tag = el?.tagName?.toLowerCase() || '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || el?.isContentEditable) return;
+
+      const k = e.key.toLowerCase();
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (!onAirRef.current) tuneIn();
+        else if (pausedRef.current) resumeStation();
+        else pauseStation();
+      } else if (k === 'n' || e.key === 'ArrowRight') {
+        if (onAirRef.current) {
+          e.preventDefault();
+          skipCurrent();
+        }
+      } else if (k === 'l') {
+        if (currentTrackRef.current) {
+          e.preventDefault();
+          toggleVerdict(currentTrackRef.current, 'love');
+        }
+      } else if (k === 'm') {
+        e.preventDefault();
+        if (masterVolRef.current > 0) {
+          preMuteVolRef.current = masterVolRef.current;
+          setMasterVolume(0);
+          masterVolRef.current = 0;
+          ytDeck.fadeTo(0, 140);
+          showToast('Music muted (press M to unmute)');
+        } else {
+          const restore = preMuteVolRef.current > 0 ? preMuteVolRef.current : 100;
+          setMasterVolume(restore);
+          masterVolRef.current = restore;
+          ytDeck.fadeTo(restore, 220);
+        }
+      } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+        e.preventDefault();
+        const delta = e.key === 'ArrowUp' ? 5 : -5;
+        const next = Math.max(0, Math.min(100, masterVolRef.current + delta));
+        setMasterVolume(next);
+        masterVolRef.current = next;
+        ytDeck.setVolume(next);
+      } else if (k === 'v') {
+        e.preventDefault();
+        setShowVideo((v) => !v);
+      } else if (k === 'c') {
+        e.preventDefault();
+        setTab('air');
+        window.setTimeout(() => {
+          document.getElementById('callin-input')?.focus();
+        }, 50);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   // Keep Android Lock-Screen MediaSession synced
@@ -986,6 +1059,45 @@ export default function App() {
           }),
         });
         sessionCostRef.current += Number(res.cost || 0);
+        if (res.requestTake && nextTrack) {
+          nextTrack.requestTake = res.requestTake;
+          if (currentTrackRef.current?.id === nextTrack.id) {
+            setCurrentTrack({ ...nextTrack });
+          }
+        }
+        // Persist organic host rivalry/reaction notes & listener memory automatically
+        const hostNotes: { hostId: string; note: string }[] = Array.isArray(res.requestTake?.hostNotes)
+          ? res.requestTake.hostNotes
+          : [];
+        const memNote = typeof res.memoryNote === 'string' ? res.memoryNote.trim() : '';
+        if (hostNotes.length || memNote) {
+          const cur = stationRef.current;
+          let changed = false;
+          let nextHosts = cur.hosts;
+          if (hostNotes.length) {
+            nextHosts = cur.hosts.map((h) => {
+              const matched = hostNotes.filter((n) => n.hostId === h.id && n.note);
+              if (!matched.length) return h;
+              const existing = Array.isArray(h.notebook) ? h.notebook : [];
+              const merged = [...existing];
+              for (const m of matched) {
+                if (!merged.some((x) => norm(x) === norm(m.note))) {
+                  merged.unshift(m.note);
+                  changed = true;
+                }
+              }
+              return { ...h, notebook: merged.slice(0, 10) };
+            });
+          }
+          let nextMemory = Array.isArray(cur.listenerMemory) ? cur.listenerMemory : [];
+          if (memNote && !nextMemory.some((x) => norm(x) === norm(memNote))) {
+            nextMemory = [memNote, ...nextMemory].slice(0, 30);
+            changed = true;
+          }
+          if (changed) {
+            persistStation({ ...cur, hosts: nextHosts, listenerMemory: nextMemory }, true);
+          }
+        }
         const lines: DialogueLine[] = (res.lines || []).map((l: DialogueLine) => prepareLineAudio(l));
         prep.lines = lines;
         return lines;
@@ -2142,12 +2254,63 @@ export default function App() {
     return `${now.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' })} · ${greet}`;
   }, [station.listenerName]);
 
+  const handleSyncPlaylist = async () => {
+    const url = (playlistUrlInput || station.playlistUrl || '').trim();
+    if (!url) {
+      showToast('Paste an Unlisted or Public YouTube / YT Music playlist link first.');
+      return;
+    }
+    setSyncingPlaylist(true);
+    try {
+      const res = await authedFetch('/api/sync/playlist', {
+        method: 'POST',
+        body: JSON.stringify({ playlistUrl: url }),
+      });
+      if (res.ytQuota) {
+        setKeyStatus((prev) => (prev ? { ...prev, ytQuota: res.ytQuota } : prev));
+      }
+      const existing = station.artists
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const seen = new Set(existing.map((x) => norm(x)));
+      let addedCount = 0;
+      const incoming: string[] = Array.isArray(res.artists) ? res.artists : [];
+      for (const a of incoming) {
+        const key = norm(a);
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          existing.push(a);
+          addedCount += 1;
+        }
+      }
+      persistStation(
+        {
+          ...station,
+          artists: existing.join(', '),
+          playlistUrl: url,
+          playlistSyncedAt: Number(res.syncedAt || Date.now()),
+          playlistTrackCount: Number(res.trackCount || 0),
+        },
+        true
+      );
+      showToast(
+        `Synced ${res.trackCount || 0} songs (${addedCount} new artist${addedCount === 1 ? '' : 's'} added to your taste profile)!`
+      );
+    } catch (err: any) {
+      showToast(err?.message || "Couldn't sync that playlist.");
+    } finally {
+      setSyncingPlaylist(false);
+    }
+  };
+
   const displayedTrack = currentTrack || (speakingHostId && upcoming[0]) || null;
+  const activeMood = displayedTrack?.mood || 'late-night';
   const currentCredited = currentTrack ? creditedArtists(currentTrack).slice(0, 3) : [];
   const standaloneUrl = typeof window !== 'undefined' ? window.location.href : '/';
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-mood={activeMood}>
       {/* Persistent YouTube Player Stage: visually docked when in Audio-First mode so Android never pauses hidden iframes */}
       {!showVideo && (
         <div className="yt-stage-wrapper is-docked-audio-only" aria-hidden="true">
@@ -2286,7 +2449,14 @@ export default function App() {
         <main className="studio-grid">
           {/* Left Column: Broadcast Deck & Call-In */}
           <div>
-            <section className="surface-card">
+            <section className="surface-card deck-surface">
+              {displayedTrack?.albumArt && (
+                <div
+                  className="deck-ambient-art"
+                  aria-hidden="true"
+                  style={{ backgroundImage: `url("${displayedTrack.albumArt}")` }}
+                />
+              )}
               <div className="deck-status-row">
                 <span className="eyebrow">
                   {customMood
@@ -2374,26 +2544,37 @@ export default function App() {
                   {/* Audio-First Album Art + Track Metadata */}
                   {displayedTrack && (
                     <div className="artwork-stage">
-                      <div className="album-sleeve">
-                        {displayedTrack.albumArt ? (
-                          <img
-                            src={displayedTrack.albumArt}
-                            alt={`${displayedTrack.title} cover art`}
-                            loading="eager"
-                          />
-                        ) : (
-                          <div className="vinyl-fallback" />
-                        )}
+                      <div className="sleeve-vinyl-wrap">
+                        <div
+                          className={`peeking-vinyl ${onAir && !paused && currentTrack ? 'is-spinning' : ''}`}
+                          aria-hidden="true"
+                        />
+                        <div className="album-sleeve">
+                          {displayedTrack.albumArt ? (
+                            <img
+                              src={displayedTrack.albumArt}
+                              alt={`${displayedTrack.title} cover art`}
+                              loading="eager"
+                            />
+                          ) : (
+                            <div className="vinyl-fallback" />
+                          )}
+                        </div>
                       </div>
 
                       <div className="track-meta">
-                        <span className="eyebrow" style={{ color: 'var(--accent)' }}>
-                          {!currentTrack ? 'Up Next · ' : ''}
-                          {displayedTrack.request
-                            ? 'Your Call-In Request'
-                            : `${hostName(displayedTrack.pickedBy)}'s Pick`}{' '}
-                          · {displayedTrack.tag}
-                        </span>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                          <span className="eyebrow" style={{ color: 'var(--accent)' }}>
+                            {!currentTrack ? 'Up Next · ' : ''}
+                            {displayedTrack.request
+                              ? 'Your Call-In Request'
+                              : `${hostName(displayedTrack.pickedBy)}'s Pick`}{' '}
+                            · {displayedTrack.tag}
+                          </span>
+                          {displayedTrack.mood && (
+                            <span className="mood-pill">{displayedTrack.mood}</span>
+                          )}
+                        </div>
                         <div className="track-title">{displayedTrack.title}</div>
                         <div className="track-artist">{displayedTrack.artist}</div>
                         {(displayedTrack.album || displayedTrack.year) && (
@@ -2402,6 +2583,13 @@ export default function App() {
                           </div>
                         )}
                         {displayedTrack.why && <div className="track-why">{displayedTrack.why}</div>}
+                        {displayedTrack.requestTake?.summary && (
+                          <div
+                            className={`request-take-pill is-${displayedTrack.requestTake.stance}`}
+                          >
+                            Booth take: {displayedTrack.requestTake.summary}
+                          </div>
+                        )}
                         <div style={{ marginTop: 4 }}>
                           <a
                             href={ytmLink(displayedTrack)}
@@ -2517,6 +2705,7 @@ export default function App() {
                           ytDeck.setVolume(v);
                         }}
                       />
+                      <span className="vol-pct">{masterVolume}%</span>
                     </label>
                     <label className="vol-control" aria-label="Host voice volume" title="Host voice volume">
                       <Mic size={15} color="var(--muted)" />
@@ -2535,6 +2724,7 @@ export default function App() {
                           } catch {}
                         }}
                       />
+                      <span className="vol-pct">{voiceVolume}%</span>
                     </label>
                   </div>
 
@@ -3221,6 +3411,188 @@ export default function App() {
       {/* ==================== TAB 4: SETTINGS ==================== */}
       {tab === 'settings' && (
         <section className="settings-stack">
+          {/* Spend & YouTube Quota Telemetry Card */}
+          {keyStatus && (
+            <div className="surface-card" style={{ display: 'grid', gap: 10 }}>
+              <div className="deck-status-row">
+                <div>
+                  <span className="eyebrow">Station Telemetry</span>
+                  <div style={{ fontWeight: 700, fontSize: '1.05rem', marginTop: 2 }}>
+                    Today’s Spend & YouTube Quota
+                  </div>
+                </div>
+                {keyStatus.ytQuota.usingBackup && (
+                  <span className="tag-badge is-new">Backup Key Active</span>
+                )}
+              </div>
+              <div className="telemetry-grid">
+                <div className="telemetry-stat">
+                  <div className="telemetry-stat-label">Today Est. Total</div>
+                  <div className="telemetry-stat-value">{fmtCost(keyStatus.spend?.total || 0)}</div>
+                </div>
+                <div className="telemetry-stat">
+                  <div className="telemetry-stat-label">AI Text (Est.)</div>
+                  <div className="telemetry-stat-value">
+                    {fmtCost(Math.max(0, (keyStatus.spend?.total || 0) - (keyStatus.spend?.voice || 0)))}
+                  </div>
+                </div>
+                <div className="telemetry-stat">
+                  <div className="telemetry-stat-label">Voice TTS (Est.)</div>
+                  <div className="telemetry-stat-value">{fmtCost(keyStatus.spend?.voice || 0)}</div>
+                </div>
+                <div className="telemetry-stat">
+                  <div className="telemetry-stat-label">Fresh YT Lookups</div>
+                  <div className="telemetry-stat-value">
+                    {keyStatus.ytQuota.exhausted ? '0' : `~${keyStatus.ytQuota.leftSongs}`}
+                  </div>
+                </div>
+              </div>
+              <div>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    fontSize: '0.78rem',
+                    color: 'var(--muted)',
+                  }}
+                >
+                  <span>Daily YouTube Quota Remaining</span>
+                  <span>{keyStatus.ytQuota.leftUnits.toLocaleString()} / 10,000 units</span>
+                </div>
+                <div className="quota-bar-track">
+                  <div
+                    className="quota-bar-fill"
+                    style={{
+                      width: `${Math.max(0, Math.min(100, (keyStatus.ytQuota.leftUnits / 10000) * 100))}%`,
+                    }}
+                  />
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Listener Profile ("About Me") & Auto-Updating Memory */}
+          <div className="surface-card" style={{ display: 'grid', gap: 12 }}>
+            <div>
+              <span className="eyebrow">Personalization</span>
+              <div style={{ fontWeight: 700, fontSize: '1.05rem', marginTop: 2 }}>
+                About Me & Station Memory
+              </div>
+              <p className="field-hint" style={{ marginTop: 4 }}>
+                Paste a quick snapshot of your interests, humor, or routine (e.g., from your Gemini app). Hosts weave
+                this naturally into banter, and automatically remember durable notes from your call-ins.
+              </p>
+            </div>
+            <label className="field-label">
+              About Me Snapshot
+              <textarea
+                rows={3}
+                value={station.listenerBio || ''}
+                onChange={(e) => persistStation({ ...station, listenerBio: e.target.value })}
+                placeholder="Night owl, loves late-night drives, sci-fi movies, coffee shops, dry sarcastic humor..."
+              />
+            </label>
+            <label className="field-label">
+              Topics to Avoid (hosts & news desk)
+              <input
+                type="text"
+                value={station.avoidTopics || ''}
+                onChange={(e) => persistStation({ ...station, avoidTopics: e.target.value })}
+                placeholder="e.g., politics, celebrity gossip, sports scores"
+              />
+            </label>
+            <div>
+              <div style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--muted)' }}>
+                What the Booth Remembers ({(station.listenerMemory || []).length}/30)
+              </div>
+              <div className="memory-list">
+                {(station.listenerMemory || []).length === 0 ? (
+                  <span className="field-hint">
+                    No saved memories yet — send a call-in or add a note below.
+                  </span>
+                ) : (
+                  (station.listenerMemory || []).map((mem, idx) => (
+                    <span key={`${mem}-${idx}`} className="memory-chip">
+                      {mem}
+                      <button
+                        type="button"
+                        aria-label={`Remove memory ${mem}`}
+                        onClick={() => {
+                          const next = (station.listenerMemory || []).filter((_, i) => i !== idx);
+                          persistStation({ ...station, listenerMemory: next }, true);
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
+                    </span>
+                  ))
+                )}
+              </div>
+              <form
+                className="input-row"
+                style={{ marginTop: 10 }}
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const clean = newMemoryInput.trim().slice(0, 180);
+                  if (!clean) return;
+                  const existing = Array.isArray(station.listenerMemory) ? station.listenerMemory : [];
+                  if (!existing.some((x) => norm(x) === norm(clean))) {
+                    persistStation({ ...station, listenerMemory: [clean, ...existing].slice(0, 30) }, true);
+                  }
+                  setNewMemoryInput('');
+                }}
+              >
+                <input
+                  type="text"
+                  value={newMemoryInput}
+                  onChange={(e) => setNewMemoryInput(e.target.value)}
+                  placeholder="Add a memory (e.g., Prefers driving beats on Fridays)..."
+                />
+                <button type="submit" className="btn small">
+                  <Plus size={14} />
+                  Add
+                </button>
+              </form>
+            </div>
+          </div>
+
+          {/* Unlisted YouTube / YouTube Music Playlist Sync */}
+          <div className="surface-card" style={{ display: 'grid', gap: 10 }}>
+            <div>
+              <span className="eyebrow">YouTube Music Sync</span>
+              <div style={{ fontWeight: 700, fontSize: '1.05rem', marginTop: 2 }}>
+                Sync an Unlisted Playlist
+              </div>
+              <p className="field-hint" style={{ marginTop: 4 }}>
+                Paste any Unlisted or Public YouTube / YT Music playlist link to pull artists straight into your taste
+                profile (uses only 1 quota unit per 50 songs, no extra sign-in required).
+              </p>
+            </div>
+            <div className="input-row">
+              <input
+                type="url"
+                value={playlistUrlInput || station.playlistUrl || ''}
+                onChange={(e) => setPlaylistUrlInput(e.target.value)}
+                placeholder="https://music.youtube.com/playlist?list=PL..."
+              />
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={syncingPlaylist}
+                onClick={handleSyncPlaylist}
+              >
+                <RefreshCw size={14} className={syncingPlaylist ? 'spin' : ''} />
+                {syncingPlaylist ? 'Syncing...' : 'Sync Now'}
+              </button>
+            </div>
+            {station.playlistSyncedAt ? (
+              <span className="field-hint">
+                Last synced {new Date(station.playlistSyncedAt).toLocaleString()} ·{' '}
+                {station.playlistTrackCount || 0} songs scanned.
+              </span>
+            ) : null}
+          </div>
+
           {/* Account & Migration */}
           <div className="surface-card" style={{ display: 'grid', gap: 14 }}>
             <div className="deck-status-row" style={{ flexWrap: 'wrap' }}>
@@ -4252,6 +4624,68 @@ export default function App() {
                 title="Voice Request"
               >
                 <Mic size={26} />
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Docked Mini-Player Bar when browsing other tabs */}
+      {onAir && tab !== 'air' && displayedTrack && (
+        <div className="mini-player" role="region" aria-label="Mini player">
+          <div className="mini-progress-rail">
+            <div
+              className="mini-progress-fill"
+              style={{
+                width:
+                  trackProgress.duration > 0
+                    ? `${Math.min(100, (trackProgress.current / trackProgress.duration) * 100)}%`
+                    : '0%',
+              }}
+            />
+          </div>
+          <div className="mini-player-inner">
+            {displayedTrack.albumArt ? (
+              <img className="mini-art" src={displayedTrack.albumArt} alt="" />
+            ) : (
+              <div className="mini-art" />
+            )}
+            <button type="button" className="mini-meta" onClick={() => setTab('air')}>
+              <div className="mini-title">{displayedTrack.title}</div>
+              <div className="mini-artist">
+                {displayedTrack.artist}
+                {displayedTrack.mood ? ` · ${displayedTrack.mood}` : ''}
+              </div>
+            </button>
+            <div className="mini-actions">
+              {currentTrack && (
+                <button
+                  type="button"
+                  className={`mini-btn ${currentTrack.verdict === 'love' ? 'active' : ''}`}
+                  aria-label="Love track"
+                  onClick={() => toggleVerdict(currentTrack, 'love')}
+                >
+                  <Heart
+                    size={15}
+                    fill={currentTrack.verdict === 'love' ? 'currentColor' : 'none'}
+                  />
+                </button>
+              )}
+              <button
+                type="button"
+                className="mini-btn primary"
+                aria-label={paused ? 'Resume' : 'Pause'}
+                onClick={togglePlayPause}
+              >
+                {paused ? <Play size={15} fill="currentColor" /> : <Pause size={15} fill="currentColor" />}
+              </button>
+              <button
+                type="button"
+                className="mini-btn"
+                aria-label="Skip track"
+                onClick={skipCurrent}
+              >
+                <SkipForward size={15} />
               </button>
             </div>
           </div>

@@ -165,7 +165,7 @@ service cloud.firestore {
     }
 
     function isValidStation(data) {
-      let fields = [
+      let requiredFields = [
         'ownerId', 'ownerEmail', 'stationName', 'freq', 'listenerName',
         'artists', 'blockedArtists', 'autoAdded', 'tasteNotes', 'topics',
         'houseRules', 'briefFocus', 'briefingOn', 'releasesOn', 'preferExplicit',
@@ -173,8 +173,18 @@ service cloud.firestore {
         'directorModel', 'hostModel', 'newsHost', 'allowedEmails', 'hosts',
         'schedule', 'updatedAt'
       ];
-      return hasRequiredFields(data, fields)
-        && hasOnlyAllowedFields(data, fields)
+      let allowedFields = [
+        'ownerId', 'ownerEmail', 'stationName', 'freq', 'listenerName',
+        'artists', 'blockedArtists', 'autoAdded', 'tasteNotes', 'topics',
+        'houseRules', 'briefFocus', 'briefingOn', 'releasesOn', 'preferExplicit',
+        'growArtists', 'hostsGrow', 'artistMax', 'artistHours', 'voiceMode',
+        'directorModel', 'hostModel', 'newsHost', 'allowedEmails', 'hosts',
+        'schedule', 'updatedAt',
+        'listenerBio', 'avoidTopics', 'listenerMemory',
+        'playlistUrl', 'playlistSyncedAt', 'playlistTrackCount'
+      ];
+      return hasRequiredFields(data, requiredFields)
+        && hasOnlyAllowedFields(data, allowedFields)
         && isBoundedString(data.ownerId, 1, 128)
         && isValidOwnerEmail(data.ownerEmail)
         && isBoundedString(data.stationName, 1, 80)
@@ -203,7 +213,13 @@ service cloud.firestore {
         && (data.allowedEmails.size() == 0 || isBoundedString(data.allowedEmails[0], 3, 320))
         && isValidHostsList(data.hosts)
         && isValidScheduleList(data.schedule)
-        && isValidEpochMs(data.updatedAt);
+        && isValidEpochMs(data.updatedAt)
+        && (!('listenerBio' in data) || isBoundedString(data.listenerBio, 0, 4000))
+        && (!('avoidTopics' in data) || isBoundedString(data.avoidTopics, 0, 2000))
+        && (!('listenerMemory' in data) || (data.listenerMemory is list && data.listenerMemory.size() <= 35))
+        && (!('playlistUrl' in data) || isBoundedString(data.playlistUrl, 0, 400))
+        && (!('playlistSyncedAt' in data) || (data.playlistSyncedAt is int && data.playlistSyncedAt >= 0))
+        && (!('playlistTrackCount' in data) || (data.playlistTrackCount is int && data.playlistTrackCount >= 0 && data.playlistTrackCount <= 5000));
     }
 
     function isValidFeedback(data) {

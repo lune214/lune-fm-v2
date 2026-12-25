@@ -1461,6 +1461,15 @@ app.post('/api/radio/plan', requireAuth, async (req, res) => {
     if (Array.isArray(context.afterQueue) && context.afterQueue.length) {
       lines.push(`Already queued ahead of this set (continue the flow after the last one): ${context.afterQueue.join('; ')}`);
     }
+    if (station.listenerBio) {
+      lines.push(`About ${listener} (personal profile): ${String(station.listenerBio).slice(0, 1200)}`);
+    }
+    if (Array.isArray(station.listenerMemory) && station.listenerMemory.length) {
+      lines.push(`Things the station remembers about ${listener}: ${station.listenerMemory.slice(0, 20).join(' | ')}`);
+    }
+    if (station.avoidTopics) {
+      lines.push(`Topics to avoid: ${String(station.avoidTopics).slice(0, 600)}`);
+    }
     if (!knownOnly && !requestText && !customMood) {
       lines.push(`Discovery angle to work into at least one slot if it fits: ${shuffle(DIGS).slice(0, 2).join(' OR ')}.`);
     }
@@ -1474,11 +1483,14 @@ app.post('/api/radio/plan', requireAuth, async (req, res) => {
     lines.push(
       '',
       `Pick the next ${Math.min(7, Math.max(2, Number(count) || 4))} songs.`,
+      'For each song also assign `mood` from EXACTLY one of: late-night, hype, chill, melancholy, groove, nostalgic, dreamy.',
       'Return ONLY a JSON object in this exact shape:',
-      '{"songs": [{"artist": "Primary Artist", "title": "Exact Song Title", "tag": "new | favorite | deep cut | throwback", "why": "One crisp line under 14 words explaining why this track hits", "picked_by": "Host Name"}], "topic": "One specific, funny conversation angle for the hosts drawn from: ' +
+      '{"songs": [{"artist": "Primary Artist", "title": "Exact Song Title", "tag": "new | favorite | deep cut | throwback", "mood": "late-night | hype | chill | melancholy | groove | nostalgic | dreamy", "why": "One crisp line under 14 words explaining why this track hits", "picked_by": "Host Name"}], "topic": "One specific, funny conversation angle for the hosts drawn from: ' +
         (station.topics || 'music gear, food takes, late night thoughts') +
         '"}'
     );
+
+    const VALID_MOODS = ['late-night', 'hype', 'chill', 'melancholy', 'groove', 'nostalgic', 'dreamy'];
 
     const r = await callGeminiText({
       uid,
@@ -1512,6 +1524,8 @@ app.post('/api/radio/plan', requireAuth, async (req, res) => {
           : tTag.startsWith('throw') || tTag.startsWith('classic')
           ? 'throwback'
           : 'new';
+        const rawMood = String(s.mood || '').toLowerCase().trim().replace(/\s+/g, '-');
+        const mood = VALID_MOODS.includes(rawMood) ? rawMood : 'late-night';
 
         return {
           artist: meta.verified ? meta.canonicalArtist : rawArtist,
@@ -1523,6 +1537,7 @@ app.post('/api/radio/plan', requireAuth, async (req, res) => {
           explicit: !!meta.explicit,
           metadataVerified: !!meta.verified,
           tag: normalizedTag,
+          mood,
           why: cleanHost(s.why || ''),
           pickedBy: matchedHost?.id || activeCrew[0]?.id || 'jules',
           request: requestText && idx === 0 ? requestText : null,
@@ -1654,6 +1669,11 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
       `You write live studio dialogue for ${stnName} (${station.freq || '88.7'} FM), a personal radio station for ${listener}.`,
       `Show on air: ${block.name}. ${block.about}`,
       `House rules: ${station.houseRules || ''}`,
+      station.listenerBio ? `About ${listener} (personal profile — weave naturally, never quote verbatim): ${String(station.listenerBio).slice(0, 1200)}` : '',
+      Array.isArray(station.listenerMemory) && station.listenerMemory.length
+        ? `What the station remembers about ${listener}: ${station.listenerMemory.slice(0, 20).join(' | ')}`
+        : '',
+      station.avoidTopics ? `Topics to NEVER bring up: ${String(station.avoidTopics).slice(0, 600)}` : '',
       '',
       'Booth hosts on the mic for this break:',
       ...booth.map((h) => {
@@ -1672,7 +1692,7 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
       `- Never use any of these clichés: ${BANNED_CLICHES.join(', ')}.`,
       `- Only mention songs explicitly given in the prompt. Never invent song titles.`,
       voiceInstruction,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     const userLines = [`Local time: ${clockText || new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}.`];
 
@@ -1685,6 +1705,8 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
       const picker = allHosts.find((h) => h.id === prevTrack.pickedBy)?.name || 'the booth';
       userLines.push(`Song that just finished: "${prevTrack.title}" by ${prevTrack.artist} (${picker}'s pick)${react}.`);
     }
+
+    const isRequestBreak = kind === 'request' || Boolean(nextTrack?.request);
 
     if (kind === 'open') {
       userLines.push(`Situation: Opening ${block.name}. Mention the show name once, greet ${listener} naturally, mention the time of day, and spark chemistry before bringing in the first record.`);
@@ -1699,7 +1721,9 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
     } else if (kind === 'callin') {
       userLines.push(`Situation: LIVE CALL-IN FROM ${listener}! ${listener} just sent this message to the booth: "${callInText}". Directly answer, riff with, or shout out ${listener} on air like a real call-in radio moment!`);
     } else if (kind === 'request') {
-      userLines.push(`Situation: ${listener} hit the request line asking for "${nextTrack?.request || callInText}". Give ${listener} a proper shout-out and bring the song in.`);
+      userLines.push(
+        `Situation: ${listener} hit the request line asking for "${nextTrack?.request || callInText}". Give ${listener} a shout-out, ALWAYS play the song, AND have the hosts react honestly based on their personalities — they can genuinely love it, playfully tease/roast the pick, or disagree with each other about it! Keep it friendly and funny, never mean.`
+      );
     } else if (kind === 'banter') {
       userLines.push(`Situation: React to the record that just played (and ${listener}'s verdict if any), trade a quick back-and-forth, and cue up what's next.`);
     } else {
@@ -1714,6 +1738,9 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
       userLines.push(
         `Next song coming up: "${nextTrack.title}" by ${nextTrack.artist} ${metaBit} — ${picker}'s pick (${nextTrack.tag}${nextTrack.why ? `: ${nextTrack.why}` : ''}).`
       );
+      if (isRequestBreak && kind !== 'request') {
+        userLines.push(`This is a listener request ("${nextTrack.request}") — hosts may playfully love it, tease it, or split opinions, while still spinning it!`);
+      }
       userLines.push(`IMPORTANT: The VERY LAST turn (${nTurns} of ${nTurns}) plays over the intro of the song, must be under 22 words, and MUST name "${nextTrack.title}" and ${nextTrack.artist}. Earlier turns must NOT introduce the song yet.`);
     }
 
@@ -1721,10 +1748,22 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
       userLines.push('Recently said on air (do not repeat jokes or phrasing):', ...recentLines.slice(-6).map((l) => `- ${l}`));
     }
 
+    const extraSchemaBits = [];
+    if (isRequestBreak) {
+      extraSchemaBits.push(
+        '"requestTake": {"stance": "loved | teased | split", "summary": "Short 5-9 word badge like Jules loved it, Dez teased the pick", "hostNotes": [{"hostId": "host_id", "note": "Short 6-12 word notebook memory of their take for future callbacks"}]}'
+      );
+    }
+    if (kind === 'callin' || kind === 'request') {
+      extraSchemaBits.push(
+        '"memoryNote": "Optional 1 short durable fact about the listener (under 14 words) worth remembering long-term, or empty string"'
+      );
+    }
+
     userLines.push(
       '',
       `Write exactly ${nTurns} turn${nTurns === 1 ? '' : 's'} using host IDs from [${booth.map((h) => `"${h.id}"`).join(', ')}].`,
-      'Return ONLY JSON: {"turns": [{"host": "host_id", "say": "spoken line"}]}'
+      `Return ONLY JSON: {"turns": [{"host": "host_id", "say": "spoken line"}]${extraSchemaBits.length ? `, ${extraSchemaBits.join(', ')}` : ''}}`
     );
 
     const r = await callGeminiText({
@@ -1735,8 +1774,8 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
       system,
       user: userLines.join('\n'),
       jsonMode: true,
-      maxOutputTokens: 1200,
-      temperature: 0.9,
+      maxOutputTokens: 1300,
+      temperature: 0.92,
     });
     totalCost += r.cost;
 
@@ -1778,7 +1817,25 @@ app.post('/api/radio/break', requireAuth, async (req, res) => {
       lines.push({ host: fallbackHost, say, speak: say, final: true, over: true });
     }
 
-    res.json({ lines, cost: totalCost });
+    let requestTake = null;
+    if (isRequestBreak && parsed.requestTake && typeof parsed.requestTake === 'object') {
+      const rawStance = String(parsed.requestTake.stance || '').toLowerCase();
+      const stance = ['loved', 'teased', 'split'].includes(rawStance) ? rawStance : 'split';
+      const summary = cleanHost(parsed.requestTake.summary || '').slice(0, 100);
+      const hostNotes = (Array.isArray(parsed.requestTake.hostNotes) ? parsed.requestTake.hostNotes : [])
+        .map((n) => ({
+          hostId: String(n?.hostId || '').trim(),
+          note: cleanHost(n?.note || '').slice(0, 120),
+        }))
+        .filter((n) => n.hostId && n.note && booth.some((h) => h.id === n.hostId))
+        .slice(0, 4);
+      if (summary) requestTake = { stance, summary, hostNotes };
+    }
+
+    const memoryNote =
+      typeof parsed.memoryNote === 'string' ? cleanHost(parsed.memoryNote).slice(0, 140) : '';
+
+    res.json({ lines, cost: totalCost, requestTake, memoryNote });
   } catch (err) {
     res.status(err.fatal ? 400 : 500).json({ error: err.message || 'Break generation failed.', fatal: !!err.fatal });
   }
@@ -1862,11 +1919,16 @@ app.post('/api/radio/briefing', requireAuth, async (req, res) => {
       `You are ${newsDeskHost.name}, news desk host on ${stnName}, writing today's hip-hop and R&B briefing for ${listener}. Today is ${dateText}.`,
       `Your persona: ${newsDeskHost.personality}`,
       `Editorial focus: ${station?.briefFocus || 'Cover fresh hip-hop, R&B, diaspora music, tours, film/TV, and culture.'}`,
+      station?.listenerBio ? `Listener interests: ${String(station.listenerBio).slice(0, 800)}` : '',
+      Array.isArray(station?.listenerMemory) && station.listenerMemory.length
+        ? `Listener context: ${station.listenerMemory.slice(0, 12).join(' | ')}`
+        : '',
+      station?.avoidTopics ? `NEVER cover these topics: ${String(station.avoidTopics).slice(0, 600)}` : '',
       'Rules:',
       '- Use Google Search to find real news from the last 2 to 5 days. Never present rumors as confirmed fact.',
       '- A voice engine reads the script aloud: no markdown, bullet lists, emojis, or em dashes.',
       `- Mention ${listener} at most once. Sound natural, concise, and radio-ready.`,
-    ].join('\n');
+    ].filter(Boolean).join('\n');
 
     const user = [
       'Search for the freshest hip-hop, R&B, Afrobeats/diaspora music, tour, and culture news from the last few days.',
@@ -2122,6 +2184,108 @@ app.post('/api/radio/grow-host', requireAuth, async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ error: err.message || 'Host taste growth failed.' });
+  }
+});
+
+// Sync an Unlisted/Public YouTube or YouTube Music playlist (1 quota unit per 50 songs)
+app.post('/api/sync/playlist', requireAuth, async (req, res) => {
+  try {
+    const uid = req.user.uid;
+    const secrets = await getUserSecrets(uid);
+    const { playlistUrl = '' } = req.body || {};
+    const raw = String(playlistUrl || '').trim();
+    if (!raw) return res.status(400).json({ error: 'Paste a YouTube or YouTube Music playlist URL or ID.' });
+
+    // Extract list= parameter or accept bare playlist ID
+    let playlistId = raw;
+    try {
+      const u = new URL(raw);
+      const listParam = u.searchParams.get('list');
+      if (listParam) playlistId = listParam;
+    } catch {
+      const m = raw.match(/[?&]list=([a-zA-Z0-9_-]+)/);
+      if (m) playlistId = m[1];
+    }
+    playlistId = playlistId.replace(/[^a-zA-Z0-9_-]/g, '');
+    if (playlistId.length < 8) {
+      return res.status(400).json({ error: "Couldn't find a valid playlist ID in that link." });
+    }
+    if (playlistId === 'LM' || playlistId === 'LL') {
+      return res.status(400).json({
+        error: 'YouTube locks "Liked Music" to Private. Copy songs into an Unlisted playlist and paste that link instead.',
+      });
+    }
+
+    const artists = [];
+    const tracks = [];
+    const seenArtists = new Set();
+    let pageToken = '';
+    let pages = 0;
+
+    while (pages < 4) {
+      const params = {
+        part: 'snippet',
+        playlistId,
+        maxResults: '50',
+      };
+      if (pageToken) params.pageToken = pageToken;
+
+      const pRes = await ytApiFetch(uid, secrets, 'playlistItems', params, 1);
+      if (pRes.out || !pRes.data) {
+        if (pages === 0) {
+          return res.status(400).json({ error: 'YouTube quota reached or playlist is private/unavailable.' });
+        }
+        break;
+      }
+
+      for (const it of pRes.data.items || []) {
+        const sn = it.snippet || {};
+        const title = String(sn.title || '').trim();
+        if (!title || title === 'Deleted video' || title === 'Private video') continue;
+        let owner = String(sn.videoOwnerChannelTitle || '')
+          .replace(/\s*-\s*Topic$/i, '')
+          .replace(/\s*VEVO$/i, '')
+          .replace(/\s*Official$/i, '')
+          .trim();
+
+        let parsedArtist = owner;
+        let parsedTitle = title;
+        const dashMatch = title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+        if (dashMatch && (!owner || /vevo|records|music|worldwide|entertainment|lyrics|audio/i.test(owner))) {
+          parsedArtist = dashMatch[1].trim();
+          parsedTitle = dashMatch[2].trim();
+        }
+        parsedArtist = parsedArtist
+          .split(/\s*(?:,|&|\bfeat\.?|\bft\.?|\bx\b)\s*/i)[0]
+          .replace(/\s*-\s*Topic$/i, '')
+          .trim();
+
+        if (parsedArtist && parsedArtist.length >= 2 && parsedArtist.length <= 60) {
+          const key = norm(parsedArtist);
+          if (key && !seenArtists.has(key)) {
+            seenArtists.add(key);
+            artists.push(parsedArtist);
+          }
+        }
+        tracks.push({ artist: parsedArtist, title: parsedTitle });
+      }
+
+      pageToken = pRes.data.nextPageToken || '';
+      pages += 1;
+      if (!pageToken) break;
+    }
+
+    const qState = await getYtQuotaState(uid);
+    res.json({
+      playlistId,
+      trackCount: tracks.length,
+      artists: artists.slice(0, 120),
+      sampleTracks: tracks.slice(0, 12),
+      syncedAt: Date.now(),
+      ytQuota: ytSummary(secrets, qState),
+    });
+  } catch (err) {
+    res.status(err.fatal ? 400 : 500).json({ error: err.message || 'Playlist sync failed.' });
   }
 });
 

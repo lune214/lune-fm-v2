@@ -1,6 +1,20 @@
 export type VoiceMode = 'expressive' | 'chirp' | 'browser' | 'off';
 export type Verdict = 'love' | 'more' | 'skip';
 export type TalkLevel = 'chatty' | 'balanced' | 'light';
+export type SongMood =
+  | 'late-night'
+  | 'hype'
+  | 'chill'
+  | 'melancholy'
+  | 'groove'
+  | 'nostalgic'
+  | 'dreamy';
+
+export interface RequestTake {
+  stance: 'loved' | 'teased' | 'split';
+  summary: string;
+  hostNotes?: { hostId: string; note: string }[];
+}
 
 export interface HostProfile {
   id: string;
@@ -57,6 +71,12 @@ export interface StationProfile {
   allowedEmails: string[];
   hosts: HostProfile[];
   schedule: ShowBlock[];
+  listenerBio?: string;
+  avoidTopics?: string;
+  listenerMemory?: string[];
+  playlistUrl?: string;
+  playlistSyncedAt?: number;
+  playlistTrackCount?: number;
   updatedAt: number;
 }
 
@@ -71,9 +91,11 @@ export interface RadioTrack {
   explicit?: boolean;
   metadataVerified?: boolean;
   tag: string;
+  mood?: SongMood;
   why: string;
   pickedBy: string;
   request?: string | null;
+  requestTake?: RequestTake | null;
   verdict?: Verdict | null;
   videoIds?: string[];
   vi?: number;
