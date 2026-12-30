@@ -268,7 +268,23 @@ export const norm = (s: string) =>
 export const trackKey = (t: { artist: string; title: string }) => `${norm(t.artist)}|${norm(t.title)}`;
 
 export const mainArtist = (artist: string) =>
-  norm(String(artist || '').split(/\s*(?:,|&|\bx\b|\bfeat\.?|\bft\.?|\bwith\b)\s*/i)[0]) || norm(artist);
+  norm(String(artist || '').split(/\s*(?:,|&|\bx\b|\band\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b)\s*/i)[0]) ||
+  norm(artist);
+
+export const coreTitle = (title: string) =>
+  norm(
+    String(title || '')
+      .replace(/[([]\s*(?:feat\.?|ft\.?|featuring|with)\b[^)\]]*[)\]]/gi, '')
+      .replace(
+        /[([]\s*(?:explicit|dirty|clean|censored|edited|uncensored|radio edit|album version|single version|official (?:audio|music video|video)|lyric video|visuali[sz]er|bonus track|deluxe(?: edition)?)\s*[)\]]/gi,
+        ''
+      )
+      .replace(/\s*[-–—]\s*(?:explicit|dirty|clean|censored|edited|radio edit|single version|album version)\s*$/i, '')
+      .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i, '')
+  );
+
+export const coreTrackKey = (t: { artist: string; title: string }) =>
+  `${mainArtist(t.artist)}|${coreTitle(t.title) || norm(t.title)}`;
 
 export function creditedArtists(t: { artist: string; title: string }): string[] {
   const feat =

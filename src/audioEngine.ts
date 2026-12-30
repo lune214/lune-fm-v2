@@ -34,6 +34,36 @@ class StudioAudioEngine {
   private hasUnlocked = false;
   private keepAliveFadeTimer: number | null = null;
   private voiceVolume = 0.65;
+  private readonly isMobile =
+    typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+
+  private withTimeout<T>(promise: Promise<T>, ms: number, fallback: T): Promise<T> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const t = window.setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          resolve(fallback);
+        }
+      }, ms);
+      promise.then(
+        (val) => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(t);
+            resolve(val);
+          }
+        },
+        () => {
+          if (!settled) {
+            settled = true;
+            window.clearTimeout(t);
+            resolve(fallback);
+          }
+        }
+      );
+    });
+  }
 
   public setVoiceVolume(pct: number) {
     const clamped = Math.max(0, Math.min(100, Number.isFinite(pct) ? pct : 65));
@@ -52,30 +82,34 @@ class StudioAudioEngine {
 
   /**
    * Unlocks Web Audio API, HTMLAudio keep-alive, and SpeechSynthesis during a user tap.
-   * Essential on Android Chrome so subsequent host clips and song transitions keep firing
-   * even after the phone screen locks. Only runs the one-time HTMLAudio/TTS unlock on the
-   * first gesture so resuming playback never causes audio-stream pops or blasts.
+   * On desktop (e.g. Mac Firefox + wired DAC), skips the SILENT_WAV/TTS unlock hacks and
+   * skips waking AudioContext during song resumes so CoreAudio never clicks or pops.
    */
   public unlock(isResume = false) {
     if (!isResume && !this.hasUnlocked) {
       this.hasUnlocked = true;
-      try {
-        if (this.fallbackEl.paused) {
-          this.fallbackEl.volume = 0;
-          this.fallbackEl.src = SILENT_WAV;
-          const p = this.fallbackEl.play();
-          if (p && p.catch) p.catch(() => {});
-        }
-      } catch {}
+      if (this.isMobile) {
+        try {
+          if (this.fallbackEl.paused) {
+            this.fallbackEl.volume = 0;
+            this.fallbackEl.src = SILENT_WAV;
+            const p = this.fallbackEl.play();
+            if (p && p.catch) p.catch(() => {});
+          }
+        } catch {}
 
-      try {
-        if ('speechSynthesis' in window) {
-          const u = new SpeechSynthesisUtterance(' ');
-          u.volume = 0;
-          window.speechSynthesis.speak(u);
-        }
-      } catch {}
+        try {
+          if ('speechSynthesis' in window) {
+            const u = new SpeechSynthesisUtterance(' ');
+            u.volume = 0;
+            window.speechSynthesis.speak(u);
+          }
+        } catch {}
+      }
     }
+
+    // Never poke CoreAudio on desktop while simply resuming a YouTube song
+    if (isResume && !this.isMobile) return;
 
     try {
       if (!this.actx) {
@@ -98,7 +132,8 @@ class StudioAudioEngine {
             if (
               this.actx &&
               (this.actx.state === 'suspended' || (this.actx.state as string) === 'interrupted') &&
-              this.activeKeepAliveWanted
+              this.activeKeepAliveWanted &&
+              this.isMobile
             ) {
               this.actx.resume().catch(() => {});
             }
@@ -147,9 +182,6 @@ class StudioAudioEngine {
     this.keepAliveUrl = URL.createObjectURL(new Blob([buf], { type: 'audio/wav' }));
     return this.keepAliveUrl;
   }
-
-  private readonly isMobile =
-    typeof navigator !== 'undefined' && /android|iphone|ipad|ipod/i.test(navigator.userAgent);
 
   public setKeepAlive(stationOn: boolean, isPaused = false) {
     if (this.hushPauseTimer) {
@@ -237,10 +269,11 @@ class StudioAudioEngine {
       return;
     }
     try {
-      const t0 = this.actx.currentTime + 0.02;
+      const t0 = this.actx.currentTime + 0.025;
       const master = this.actx.createGain();
-      master.gain.value = 0.08 * this.voiceVolume;
-      master.connect(this.analyser || this.actx.destination);
+      master.gain.setValueAtTime(0, t0);
+      master.gain.linearRampToValueAtTime(0.08 * this.voiceVolume, t0 + 0.04);
+      master.connect(this.voiceBus || this.analyser || this.actx.destination);
 
       [392, 493.88, 587.33, 739.99].forEach((freq, i) => {
         if (!this.actx) return;
@@ -257,7 +290,7 @@ class StudioAudioEngine {
         g2.gain.value = 0.16;
 
         g.gain.setValueAtTime(0, at);
-        g.gain.linearRampToValueAtTime(1, at + 0.015);
+        g.gain.linearRampToValueAtTime(1, at + 0.02);
         g.gain.exponentialRampToValueAtTime(0.0008, at + 1.2);
 
         o1.connect(g);
@@ -281,7 +314,11 @@ class StudioAudioEngine {
     let buffer: AudioBuffer | null = null;
     if (this.actx) {
       try {
-        buffer = await this.actx.decodeAudioData(bytes.buffer.slice(0));
+        buffer = await this.withTimeout(
+          this.actx.decodeAudioData(bytes.buffer.slice(0)),
+          3500,
+          null
+        );
       } catch {}
     }
     return { base64, mimeType, buffer, objectUrl };
@@ -289,24 +326,30 @@ class StudioAudioEngine {
 
   public async playClip(clip: AudioClip): Promise<boolean> {
     if (!clip) return false;
+    this.recoverAudioIfNeeded();
+
     if (this.actx && !clip.buffer && clip.objectUrl) {
       try {
-        const ab = await (await fetch(clip.objectUrl)).arrayBuffer();
-        clip.buffer = await this.actx.decodeAudioData(ab);
+        const ab = await this.withTimeout(
+          fetch(clip.objectUrl).then((r) => r.arrayBuffer()),
+          3000,
+          null
+        );
+        if (ab) {
+          clip.buffer = await this.withTimeout(this.actx.decodeAudioData(ab), 3500, null);
+        }
       } catch {}
     }
 
     if (this.actx && clip.buffer) {
       if (this.actx.state !== 'running' && this.actx.state !== 'closed') {
         try {
-          await Promise.race([
-            this.actx.resume(),
-            new Promise((r) => setTimeout(r, 500)),
-          ]);
+          await this.withTimeout(this.actx.resume(), 650, undefined);
         } catch {}
       }
       if (this.actx.state === 'running') {
-        return this.playAudioBuffer(clip.buffer);
+        const ok = await this.playAudioBuffer(clip.buffer);
+        if (ok) return true;
       }
     }
 
@@ -321,13 +364,15 @@ class StudioAudioEngine {
       if (!this.actx) return resolve(false);
       let done = false;
       let src: AudioBufferSourceNode | null = null;
-      let timer: number | null = null;
+      let pollTimer: number | null = null;
+      let hardTimer: number | null = null;
 
       const finish = (ok: boolean) => {
         if (done) return;
         done = true;
         this.voicePlaying = false;
-        if (timer) window.clearTimeout(timer);
+        if (pollTimer) window.clearTimeout(pollTimer);
+        if (hardTimer) window.clearTimeout(hardTimer);
         if (src) src.onended = null;
         if (this.cancelCurrentVoice === cancel) this.cancelCurrentVoice = null;
         resolve(ok);
@@ -356,16 +401,44 @@ class StudioAudioEngine {
         const startAt = this.actx.currentTime;
         src.start();
 
-        const t0 = Date.now();
+        // Tight duration-bounded wall-clock watchdog so Android suspending AudioContext
+        // can NEVER hang the station for minutes between hosts.
+        const maxWaitMs = Math.min(45_000, Math.max(3500, Math.ceil(buf.duration * 1000) + 2500));
+        hardTimer = window.setTimeout(() => {
+          try {
+            src?.stop();
+          } catch {}
+          finish(false);
+        }, maxWaitMs);
+
+        let lastCtxTime = startAt;
+        let stalledTicks = 0;
         const check = () => {
           if (done || !this.actx) return;
-          if (this.actx.state === 'closed' || Date.now() - t0 > 8 * 60_000) return finish(false);
-          if (this.actx.state === 'running' && this.actx.currentTime >= startAt + buf.duration + 0.35) {
+          if (this.actx.state === 'closed') return finish(false);
+          const nowCtx = this.actx.currentTime;
+          if (this.actx.state === 'running' && nowCtx >= startAt + buf.duration + 0.2) {
             return finish(true);
           }
-          timer = window.setTimeout(check, 900);
+          if (this.actx.state !== 'running' || nowCtx <= lastCtxTime + 0.005) {
+            stalledTicks += 1;
+            if (this.actx.state !== 'running') {
+              this.actx.resume().catch(() => {});
+            }
+            if (stalledTicks >= 4) {
+              // AudioContext froze (~2s with no advance) — fall back to HTMLAudio immediately
+              try {
+                src?.stop();
+              } catch {}
+              return finish(false);
+            }
+          } else {
+            lastCtxTime = nowCtx;
+            stalledTicks = 0;
+          }
+          pollTimer = window.setTimeout(check, 500);
         };
-        timer = window.setTimeout(check, buf.duration * 1000 + 1400);
+        pollTimer = window.setTimeout(check, 500);
       } catch {
         finish(false);
       }
@@ -375,13 +448,26 @@ class StudioAudioEngine {
   private playFallbackUrl(url: string): Promise<boolean> {
     return new Promise((resolve) => {
       let done = false;
+      let startTimer: number | null = null;
+      let safetyTimer: number | null = null;
+
+      const clearTimers = () => {
+        if (startTimer) window.clearTimeout(startTimer);
+        if (safetyTimer) window.clearTimeout(safetyTimer);
+        startTimer = null;
+        safetyTimer = null;
+      };
+
       const finish = (ok: boolean) => {
         if (done) return;
         done = true;
         this.voicePlaying = false;
         this.fallbackEl.onended = null;
         this.fallbackEl.onerror = null;
-        window.clearTimeout(safety);
+        this.fallbackEl.onplaying = null;
+        this.fallbackEl.onloadedmetadata = null;
+        this.fallbackEl.onstalled = null;
+        clearTimers();
         if (this.cancelCurrentVoice === cancel) this.cancelCurrentVoice = null;
         resolve(ok);
       };
@@ -393,9 +479,43 @@ class StudioAudioEngine {
       };
       this.cancelCurrentVoice = cancel;
       this.voicePlaying = true;
+
+      const armDurationSafety = () => {
+        if (done) return;
+        const dur = Number(this.fallbackEl.duration);
+        const ms = Number.isFinite(dur) && dur > 0 ? Math.min(45_000, Math.ceil(dur * 1000) + 3000) : 28_000;
+        if (safetyTimer) window.clearTimeout(safetyTimer);
+        safetyTimer = window.setTimeout(() => {
+          try {
+            this.fallbackEl.pause();
+          } catch {}
+          finish(true);
+        }, ms);
+      };
+
       this.fallbackEl.onended = () => finish(true);
       this.fallbackEl.onerror = () => finish(false);
-      const safety = window.setTimeout(() => finish(true), 85_000);
+      this.fallbackEl.onloadedmetadata = armDurationSafety;
+      this.fallbackEl.onplaying = () => {
+        if (startTimer) {
+          window.clearTimeout(startTimer);
+          startTimer = null;
+        }
+        armDurationSafety();
+      };
+      this.fallbackEl.onstalled = () => {
+        if (!startTimer && !done) {
+          startTimer = window.setTimeout(() => finish(false), 4500);
+        }
+      };
+
+      // Fail fast if mobile audio element never starts playing within 8 seconds
+      startTimer = window.setTimeout(() => finish(false), 8000);
+      safetyTimer = window.setTimeout(() => finish(true), 30_000);
+
+      try {
+        this.fallbackEl.pause();
+      } catch {}
       this.fallbackEl.volume = this.voiceVolume;
       this.fallbackEl.src = url;
       const p = this.fallbackEl.play();
@@ -493,8 +613,8 @@ class StudioAudioEngine {
         }
       };
 
-      timer = window.setTimeout(finish, 6000 + (clean.length * 105) / rate);
-      window.setTimeout(nextChunk, 35);
+      timer = window.setTimeout(finish, Math.min(28_000, 4500 + (clean.length * 95) / rate));
+      window.setTimeout(nextChunk, 80);
     });
   }
 

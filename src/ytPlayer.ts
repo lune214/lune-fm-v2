@@ -16,6 +16,8 @@ export interface PendingVideoPlay {
   isStarted: boolean;
   didPlay: boolean;
   loadedAt: number;
+  targetStartSeconds: number;
+  didSeekToStart: boolean;
   code?: number;
   finish: (reason: 'ended' | 'error' | 'aborted' | 'swap') => void;
 }
@@ -94,6 +96,24 @@ class YouTubeDeckController {
       // Playing
       this.onTapHintChange?.(false);
       p.didPlay = true;
+      if (p.targetStartSeconds > 1.5 && !p.didSeekToStart) {
+        p.didSeekToStart = true;
+        try {
+          const cur = Number(this.player?.getCurrentTime?.() || 0);
+          if (cur < p.targetStartSeconds - 3) {
+            this.player?.seekTo?.(Math.floor(p.targetStartSeconds), true);
+          }
+        } catch {}
+        window.setTimeout(() => {
+          if (this.pending !== p) return;
+          try {
+            const cur = Number(this.player?.getCurrentTime?.() || 0);
+            if (cur < p.targetStartSeconds - 3) {
+              this.player?.seekTo?.(Math.floor(p.targetStartSeconds), true);
+            }
+          } catch {}
+        }, 450);
+      }
       if (!p.isStarted) {
         p.isStarted = true;
         this.resolveStartedFn?.(true);
@@ -196,6 +216,8 @@ class YouTubeDeckController {
       isStarted: false,
       didPlay: false,
       loadedAt: Date.now(),
+      targetStartSeconds: Math.max(0, startSeconds || 0),
+      didSeekToStart: false,
       finish: (reason) => {
         if (this.pending === p) this.pending = null;
         if (watchTimer) window.clearTimeout(watchTimer);
@@ -208,15 +230,16 @@ class YouTubeDeckController {
     };
 
     this.pending = p;
-    this.unMute();
+    try {
+      if (this.player?.isMuted?.()) this.unMute();
+    } catch {}
     this.setVolume(startVol);
     try {
       this.player.loadVideoById(
-        startSeconds > 1
+        startSeconds > 1.5
           ? { videoId, startSeconds: Math.floor(startSeconds) }
           : { videoId }
       );
-      this.unMute();
       this.setVolume(startVol);
     } catch {
       p.finish('error');
@@ -254,6 +277,18 @@ class YouTubeDeckController {
       return d > 0 ? { duration: d, current: c, left: Math.max(0, d - c) } : null;
     } catch {
       return null;
+    }
+  }
+
+  public getLoadedMeta(): { title: string; author: string } {
+    try {
+      const vd = this.player?.getVideoData?.();
+      return {
+        title: String(vd?.title || '').trim(),
+        author: String(vd?.author || '').trim(),
+      };
+    } catch {
+      return { title: '', author: '' };
     }
   }
 

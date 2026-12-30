@@ -64,6 +64,7 @@ import {
 } from './types';
 import {
   createDefaultStation,
+  coreTrackKey,
   creditedArtists,
   DEFAULT_HOSTS,
   DEFAULT_SCHEDULE,
@@ -767,25 +768,46 @@ export default function App() {
       return;
     }
 
-    if (mode === 'expressive' || mode === 'chirp') {
-      if (!line.audioPromise) prepareLineAudio(line);
-      const clip: AudioClip | null = line.audioPromise
-        ? await Promise.race([
-            line.audioPromise,
-            new Promise<null>((r) => setTimeout(() => r(null), 9500)),
-          ])
-        : null;
-      if (clip && (await studioAudio.playClip(clip))) {
-        return;
-      }
-    }
+    const wc = String(line.say || '').split(/\s+/).filter(Boolean).length;
+    const hardDeadlineMs = Math.min(35_000, Math.max(12_000, wc * 750 + 8000));
+    let timeoutId: number | null = null;
 
-    const h = hostById(line.host);
-    const idx = Math.max(
-      0,
-      stationRef.current.hosts.findIndex((x) => x.id === line.host)
-    );
-    await studioAudio.speakBrowser(line.say, h, idx);
+    const runSpeak = async () => {
+      studioAudio.recoverAudioIfNeeded();
+      if (mode === 'expressive' || mode === 'chirp') {
+        if (!line.audioPromise) prepareLineAudio(line);
+        const clip: AudioClip | null = line.audioPromise
+          ? await Promise.race([
+              line.audioPromise,
+              new Promise<null>((r) => setTimeout(() => r(null), 9500)),
+            ])
+          : null;
+        if (clip && (await studioAudio.playClip(clip))) {
+          return;
+        }
+      }
+
+      const h = hostById(line.host);
+      const idx = Math.max(
+        0,
+        stationRef.current.hosts.findIndex((x) => x.id === line.host)
+      );
+      await studioAudio.speakBrowser(line.say, h, idx);
+    };
+
+    try {
+      await Promise.race([
+        runSpeak(),
+        new Promise<void>((resolve) => {
+          timeoutId = window.setTimeout(() => {
+            studioAudio.stopVoice();
+            resolve();
+          }, hardDeadlineMs);
+        }),
+      ]);
+    } finally {
+      if (timeoutId) window.clearTimeout(timeoutId);
+    }
   };
 
   /* ---------- Artist Load & Song Planning ---------- */
@@ -864,22 +886,31 @@ export default function App() {
       if (res.topic && !topicRef.current) topicRef.current = res.topic;
 
       const fbMap = new Map(feedbackRef.current.map((f) => [f.trackKey, f.verdict]));
+      const fbCoreSkipSet = new Set(
+        feedbackRef.current
+          .filter((f) => f.verdict === 'skip')
+          .map((f) => coreTrackKey(f))
+      );
       const existingKeys = new Set([
-        ...upcomingRef.current.map((t) => trackKey(t)),
-        ...(currentTrackRef.current ? [trackKey(currentTrackRef.current)] : []),
+        ...upcomingRef.current.map((t) => coreTrackKey(t)),
+        ...(currentTrackRef.current ? [coreTrackKey(currentTrackRef.current)] : []),
       ]);
-      const recentSet = new Set(playHistoryRef.current.slice(0, 40).map((p) => p.trackKey));
+      const recentSet = new Set([
+        ...playHistoryRef.current.slice(0, 80).map((p) => coreTrackKey(p)),
+        ...sessionTracksRef.current.map((p) => coreTrackKey(p)),
+      ]);
 
       const built: RadioTrack[] = [];
       (res.tracks || []).forEach((raw: any, i: number) => {
         const tk = trackKey(raw);
+        const ck = coreTrackKey(raw);
         const isReq = Boolean(requestText && i === 0);
         if (!isReq) {
-          if (existingKeys.has(tk) || recentSet.has(tk)) return;
-          if (fbMap.get(tk) === 'skip') return;
+          if (existingKeys.has(ck) || recentSet.has(ck)) return;
+          if (fbMap.get(tk) === 'skip' || fbCoreSkipSet.has(ck)) return;
           if (isTrackBlocked(raw, st.blockedArtists)) return;
         }
-        existingKeys.add(tk);
+        existingKeys.add(ck);
         const existingVerdict = fbMap.get(tk);
         built.push({
           id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -1473,7 +1504,13 @@ export default function App() {
         idx = (track.vi || 0) - 1;
         continue;
       }
-      if (outcome === 'error') continue;
+      if (outcome === 'error') {
+        if (pv.didPlay && Date.now() - pv.loadedAt > 8000) {
+          track.status = 'played';
+          break;
+        }
+        continue;
+      }
       if (outcome === 'aborted') track.cut = true;
       track.status = 'played';
       break;
@@ -1573,22 +1610,25 @@ export default function App() {
       return;
     }
     if (!pausedRef.current) return;
-    studioAudio.unlock(true);
+    const resumingSong = Boolean(currentTrackRef.current && ytDeck.pending);
+    if (!resumingSong) {
+      studioAudio.unlock(true);
+    }
     pausedRef.current = false;
     setPaused(false);
     studioAudio.setKeepAlive(true, false);
     studioAudio.setScreenWakeLock(true);
 
-    if (currentTrackRef.current && ytDeck.pending) {
-      // Avoid hard mute/unMute toggles (which click/pop on Firefox + macOS wired DACs).
-      // Keep volume at 0 while the audio sink reopens, then ease up smoothly.
+    if (resumingSong) {
+      // Avoid waking Web Audio or toggling mute while YouTube's audio sink reopens
+      // so neither Firefox/macOS wired DACs nor Bluetooth emits a pop on resume.
       ytDeck.setVolume(0);
       ytDeck.resume();
       window.setTimeout(() => {
         if (onAirRef.current && !pausedRef.current && ytDeck.pending) {
           ytDeck.fadeTo(masterVolRef.current, 450);
         }
-      }, 220);
+      }, 240);
     } else {
       const nextToken = ++loopTokenRef.current;
       runRadioLoop(nextToken);
@@ -1795,43 +1835,77 @@ export default function App() {
 
     setWrongDrawerOpen(false);
     setSwappingVersion(true);
-    showToast('Looking for a clean studio upload...');
+    const snapBefore = ytDeck.getTimes();
+    const badId = t.videoIds?.[t.vi || 0] || '';
+    const rejectedSet: Set<string> = (t as any)._rejectedIds || new Set<string>();
+    if (badId) rejectedSet.add(badId);
+    (t as any)._rejectedIds = rejectedSet;
+
+    showToast(
+      kind === 'censored'
+        ? 'Searching for an explicit / Topic studio upload...'
+        : 'Looking for a clean studio upload...'
+    );
 
     try {
-      const badId = t.videoIds?.[t.vi || 0] || '';
       const res = await authedFetch('/api/radio/wrong-version', {
         method: 'POST',
         body: JSON.stringify({
           artist: t.artist,
           title: t.title,
           badVideoId: badId,
+          rejectedIds: [...rejectedSet],
           kind,
           preferExplicit: stationRef.current.preferExplicit,
         }),
       });
 
-      const alts: string[] = (res.videoIds || []).filter((id: string) => id !== badId);
+      if (res.ytQuota) {
+        setKeyStatus((prev) => (prev ? { ...prev, ytQuota: res.ytQuota } : prev));
+      }
+
+      if (currentTrackRef.current !== t || ytDeck.pending !== pv) return;
+
+      const alts: string[] = (res.videoIds || []).filter((id: string) => id && !rejectedSet.has(id));
       if (!alts.length) {
         showToast("Couldn't find another version of this track — skipping ahead.");
         skipCurrent();
         return;
       }
 
-      const tm = ytDeck.getTimes();
-      t.videoIds = alts;
-      t.vi = 0;
-      (t as any)._swapAt =
-        kind !== 'song' && kind !== 'live' && tm && tm.current > 4 && tm.left > 15
-          ? Math.max(0, tm.current - 1)
+      const snapAfter = ytDeck.getTimes();
+      const tm =
+        snapAfter && snapAfter.duration > 0 && (!snapBefore || snapAfter.current >= snapBefore.current)
+          ? snapAfter
+          : snapBefore;
+
+      const resumeAt =
+        kind !== 'song' && kind !== 'live' && tm && tm.current > 1.5 && tm.left > 8
+          ? Math.max(0, Math.floor(tm.current - 1))
           : 0;
 
+      t.videoIds = alts;
+      t.vi = 0;
+      (t as any)._swapAt = resumeAt;
+
+      const nextMeta = res.videoMeta?.[alts[0]];
+      const labelBit = nextMeta?.channel
+        ? `${nextMeta.channel}`
+        : nextMeta?.title
+        ? `"${nextMeta.title.slice(0, 40)}"`
+        : 'alternate upload';
+
       pv.fading = true;
-      await ytDeck.fadeTo(0, 300);
+      await ytDeck.fadeTo(0, 220);
       if (ytDeck.pending === pv) {
         ytDeck.pause();
         pv.finish('swap');
       }
-      showToast('Switched to a new version of this track.');
+      showToast(
+        resumeAt > 1
+          ? `Switched to ${labelBit} at ${fmtSec(resumeAt)}`
+          : `Switched to ${labelBit}`
+      );
     } catch (err: any) {
       showToast(err?.message || "Couldn't swap versions.");
     } finally {
@@ -1931,7 +2005,7 @@ export default function App() {
         preppedBreakRef.current = null;
       }
       setUpcoming((prev) => {
-        const next = [reqTrack, ...tracks.slice(1), ...prev.filter((p) => trackKey(p) !== trackKey(reqTrack))];
+        const next = [reqTrack, ...tracks.slice(1), ...prev.filter((p) => coreTrackKey(p) !== coreTrackKey(reqTrack))];
         upcomingRef.current = next;
         return next;
       });

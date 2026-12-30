@@ -34,6 +34,23 @@ const norm = (s) =>
     .trim();
 
 const trackKey = (t) => `${norm(t.artist)}|${norm(t.title)}`;
+const coreTitle = (title) =>
+  norm(
+    String(title || '')
+      .replace(/[([]\s*(?:feat\.?|ft\.?|featuring|with)\b[^)\]]*[)\]]/gi, '')
+      .replace(
+        /[([]\s*(?:explicit|dirty|clean|censored|edited|uncensored|radio edit|album version|single version|official (?:audio|music video|video)|lyric video|visuali[sz]er|bonus track|deluxe(?: edition)?)\s*[)\]]/gi,
+        ''
+      )
+      .replace(/\s*[-–—]\s*(?:explicit|dirty|clean|censored|edited|radio edit|single version|album version)\s*$/i, '')
+      .replace(/\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i, '')
+  );
+const coreTrackKey = (t) => {
+  const ma =
+    norm(String(t?.artist || '').split(/\s*(?:,|&|\bx\b|\band\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b)\s*/i)[0]) ||
+    norm(t?.artist || '');
+  return `${ma}|${coreTitle(t?.title || '') || norm(t?.title || '')}`;
+};
 const trackHash = (k) => crypto.createHash('sha1').update(String(k)).digest('hex').slice(0, 20);
 const cleanHost = (s) =>
   String(s || '')
@@ -593,7 +610,15 @@ function blockedVideo(it, country = 'US') {
   return '';
 }
 
-function scoreVideo(v, artist, title, preferExplicit = true, expectedDurationSec = 0, censoredSet = new Set()) {
+function scoreVideo(
+  v,
+  artist,
+  title,
+  preferExplicit = true,
+  expectedDurationSec = 0,
+  censoredSet = new Set(),
+  wrongKind = ''
+) {
   if (versionKind(v, artist, title)) return -999;
 
   const t = norm(v.title);
@@ -603,8 +628,8 @@ function scoreVideo(v, artist, title, preferExplicit = true, expectedDurationSec
   const aFirst = a.split(' ')[0] || a;
   let sc = 0;
 
-  if (/ - topic$/i.test(v.channel)) sc += 7;
-  if (/vevo/i.test(v.channel)) sc += 2;
+  if (/ - topic$/i.test(v.channel)) sc += wrongKind === 'censored' ? 12 : 7;
+  if (/vevo/i.test(v.channel)) sc += wrongKind === 'censored' ? 0 : 2;
   if (c.includes(a) || (aFirst.length > 3 && c.includes(aFirst))) sc += 3;
   if (s && t.includes(s)) sc += 4;
   else if (s) {
@@ -613,9 +638,10 @@ function scoreVideo(v, artist, title, preferExplicit = true, expectedDurationSec
     else sc -= 15;
   }
   if (t.includes(a)) sc += 1;
-  if (/official audio/.test(t)) sc += 4;
-  else if (/official (music )?video/.test(t)) sc += preferExplicit ? 1 : 2;
+  if (/official audio/.test(t)) sc += wrongKind === 'censored' ? 6 : 4;
+  else if (/official (music )?video/.test(t)) sc += wrongKind === 'censored' ? -18 : preferExplicit ? 1 : 2;
   else if (/visuali[sz]er/.test(t)) sc += 2;
+  if (wrongKind === 'censored' && /\b(music video|mv)\b/.test(t)) sc -= 12;
 
   for (const b of BAD_WORDS) {
     if (new RegExp(`\\b${b}\\b`).test(t) && !s.includes(b)) sc -= 5;
@@ -638,11 +664,14 @@ function scoreVideo(v, artist, title, preferExplicit = true, expectedDurationSec
       else if (diff > Math.max(25, expectedDurationSec * 0.16)) sc -= 10;
     }
   }
-  if (preferExplicit) {
+  if (preferExplicit || wrongKind === 'censored') {
     const ht = versionHint(v.title, title);
     const hd = versionHint(v.desc, title);
-    if (ht.clean || hd.clean) sc -= 12;
-    else if (ht.explicit || hd.explicit) sc += 4;
+    if (ht.clean || hd.clean) sc -= wrongKind === 'censored' ? 40 : 12;
+    else if (ht.explicit || hd.explicit) sc += wrongKind === 'censored' ? 12 : 4;
+    if (wrongKind === 'censored' && /\b(album version|uncensored|dirty)\b/i.test(`${v.title} ${v.desc || ''}`)) {
+      sc += 6;
+    }
   }
   if (censoredSet.has(v.id)) sc -= 80;
   if (v.blocked) sc -= 80;
@@ -755,7 +784,18 @@ async function ytApiFetch(uid, secrets, pathName, params, units) {
   return { out: true, qState };
 }
 
-async function resolveTrackOnServer({ uid, secrets, artist, title, preferExplicit = true, extraQuery = '', badVideoId = '', dropKind = '' }) {
+async function resolveTrackOnServer({
+  uid,
+  secrets,
+  artist,
+  title,
+  preferExplicit = true,
+  extraQuery = '',
+  badVideoId = '',
+  dropKind = '',
+  wrongKind = '',
+  rejectedIds = [],
+}) {
   const k = trackKey({ artist, title });
   const docId = `${uid}_track_${trackHash(k)}`;
   const cacheRef = adminDb.collection('broadcastCache').doc(docId);
@@ -764,6 +804,9 @@ async function resolveTrackOnServer({ uid, secrets, artist, title, preferExplici
 
   const censoredList = new Set(Array.isArray(cached.censoredIds) ? cached.censoredIds : []);
   if (badVideoId) censoredList.add(badVideoId);
+  for (const rid of Array.isArray(rejectedIds) ? rejectedIds : []) {
+    if (typeof rid === 'string' && rid.trim()) censoredList.add(rid.trim());
+  }
 
   const meta = cached.meta?.verified ? cached.meta : await verifyTrackMetadata(artist, title);
   const searchArtist = meta.canonicalArtist || artist;
@@ -842,7 +885,7 @@ async function resolveTrackOnServer({ uid, secrets, artist, title, preferExplici
     {
       part: 'snippet',
       type: 'video',
-      maxResults: '8',
+      maxResults: badVideoId ? '15' : '8',
       videoEmbeddable: 'true',
       videoSyndicated: 'true',
       q,
@@ -892,7 +935,7 @@ async function resolveTrackOnServer({ uid, secrets, artist, title, preferExplici
     .filter((v) => !censoredList.has(v.id))
     .map((v) => ({
       ...v,
-      score: scoreVideo(v, searchArtist, searchTitle, preferExplicit, meta.durationSec, censoredList),
+      score: scoreVideo(v, searchArtist, searchTitle, preferExplicit, meta.durationSec, censoredList, wrongKind),
     }))
     .filter((v) => v.score > 0);
 
@@ -911,19 +954,29 @@ async function resolveTrackOnServer({ uid, secrets, artist, title, preferExplici
   }
   ranked.sort((a, b) => b.score - a.score);
 
-  if (preferExplicit || extraQuery.includes('explicit')) {
+  if (preferExplicit || wrongKind === 'censored' || extraQuery.includes('explicit')) {
     const nonClean = ranked.filter(
       (v) => !versionHint(v.title, searchTitle).clean && !versionHint(v.desc, searchTitle).clean
     );
     if (nonClean.length) ranked = nonClean;
   }
 
-  const freshIds = ranked.slice(0, 5).map((v) => v.id);
+  const freshIds = ranked.slice(0, 6).map((v) => v.id);
   const videoIds = (
-    extraQuery && badVideoId && freshIds.length
+    badVideoId && freshIds.length
       ? freshIds
       : [...new Set([...freshIds, ...savedIds])]
   ).slice(0, 6);
+  const videoMeta = {};
+  for (const v of ranked) {
+    if (videoIds.includes(v.id)) {
+      videoMeta[v.id] = {
+        title: String(v.title || '').slice(0, 120),
+        channel: String(v.channel || '').slice(0, 80),
+        secs: Number(v.secs || 0),
+      };
+    }
+  }
   const thumbFallback = videoIds[0] ? `https://i.ytimg.com/vi/${videoIds[0]}/hqdefault.jpg` : '';
   if (!meta.albumArt && thumbFallback) meta.albumArt = thumbFallback;
 
@@ -941,7 +994,7 @@ async function resolveTrackOnServer({ uid, secrets, artist, title, preferExplici
     updatedAt: Date.now(),
   });
 
-  return { videoIds, meta, fromCache: false };
+  return { videoIds, videoMeta, meta, fromCache: false };
 }
 
 /* ---------- Voice Synthesis Proxy (Gemini Expressive TTS + Chirp 3 HD) ---------- */
@@ -1545,8 +1598,29 @@ app.post('/api/radio/plan', requireAuth, async (req, res) => {
       })
     );
 
+    const seenCore = new Set();
+    if (!requestText) {
+      for (const s of [...(context.recentPlayed || []), ...(context.afterQueue || [])]) {
+        const parts = String(s || '').split(' - ');
+        if (parts.length >= 2) {
+          seenCore.add(coreTrackKey({ artist: parts[0], title: parts.slice(1).join(' - ') }));
+        }
+      }
+    }
+    const dedupedTracks = verifiedTracks.filter((t, idx) => {
+      if (!t) return false;
+      const ck = coreTrackKey(t);
+      if (requestText && idx === 0) {
+        seenCore.add(ck);
+        return true;
+      }
+      if (seenCore.has(ck)) return false;
+      seenCore.add(ck);
+      return true;
+    });
+
     res.json({
-      tracks: verifiedTracks.filter(Boolean),
+      tracks: dedupedTracks,
       topic: cleanHost(parsed.topic || ''),
       cost: r.cost,
       modelUsed: r.modelUsed,
@@ -1586,7 +1660,7 @@ app.post('/api/radio/wrong-version', requireAuth, async (req, res) => {
   try {
     const uid = req.user.uid;
     const secrets = await getUserSecrets(uid);
-    const { artist, title, badVideoId, kind = 'song', preferExplicit = true } = req.body || {};
+    const { artist, title, badVideoId, rejectedIds = [], kind = 'song', preferExplicit = true } = req.body || {};
     const cfg = WRONG_CFG[kind] || WRONG_CFG.song;
     const out = await resolveTrackOnServer({
       uid,
@@ -1597,6 +1671,8 @@ app.post('/api/radio/wrong-version', requireAuth, async (req, res) => {
       extraQuery: cfg.extra,
       badVideoId,
       dropKind: cfg.drop,
+      wrongKind: kind,
+      rejectedIds,
     });
     const qState = await getYtQuotaState(uid);
     res.json({ ...out, ytQuota: ytSummary(secrets, qState) });
